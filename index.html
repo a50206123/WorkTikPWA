@@ -185,8 +185,9 @@
         clockOut: row[4] ? {
           time: row[4],
           coords: (row[5] && row[6]) ? { latitude: Number(row[5]), longitude: Number(row[6]) } : null,
-          workDescription: row[8],
-          unfinishedTasks: row[9]
+          restMinutes: Number(row[7]) || 0, // col 8, index 7
+          workDescription: row[9], // col 10, index 9
+          unfinishedTasks: row[10] // col 11, index 10
         } : null,
         synced: true
       };
@@ -221,7 +222,7 @@ function doPost(e) {
     if (sheet.getLastRow() === 0) {
       sheet.appendRow([
         "日期", "上班時間", "上班緯度", "上班經度", 
-        "下班時間", "下班緯度", "下班經度", "工作時長(分鐘)",
+        "下班時間", "下班緯度", "下班經度", "休息時間(分鐘)", "工作時長(分鐘)",
         "本日工作描述", "未完成事項", "同步時間"
       ]);
     }
@@ -231,7 +232,9 @@ function doPost(e) {
     records.forEach(function(r) {
       var durationMin = "";
       if (r.clockIn && r.clockIn.timestamp && r.clockOut && r.clockOut.timestamp) {
-        durationMin = Math.round((r.clockOut.timestamp - r.clockIn.timestamp) / 60000);
+        var rawDiff = Math.round((r.clockOut.timestamp - r.clockIn.timestamp) / 60000);
+        var restMin = Number(r.clockOut.restMinutes) || 0;
+        durationMin = Math.max(0, rawDiff - restMin); // 扣除休息時間，最低 0
       }
       
       var foundRowIndex = -1;
@@ -251,6 +254,7 @@ function doPost(e) {
         (r.clockOut && r.clockOut.time) || "",
         (r.clockOut && r.clockOut.coords && r.clockOut.coords.latitude) || "",
         (r.clockOut && r.clockOut.coords && r.clockOut.coords.longitude) || "",
+        (r.clockOut ? (r.clockOut.restMinutes || 0) : 0),
         durationMin,
         (r.clockOut && r.clockOut.workDescription) || "",
         (r.clockOut && r.clockOut.unfinishedTasks) || "",
@@ -288,6 +292,25 @@ function doPost(e) {
           </ol>
         </div>
       </section>
+
+      <!-- PAGE 4: STATS -->
+      <section id="page-stats" class="page-view">
+        <div class="section-title">
+          <h2>工時統計</h2>
+          <span class="subtitle">各月份累計上班時數統計</span>
+        </div>
+        
+        <!-- Empty State -->
+        <div id="stats-empty" class="empty-state">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M8 12h8"/></svg>
+          <p>尚無完成的打卡資料，無法統計工時。</p>
+        </div>
+
+        <!-- Stats List -->
+        <div id="stats-list" class="stats-list">
+          <!-- Dynamically Rendered Monthly Stats -->
+        </div>
+      </section>
     </main>
 
     <!-- Bottom Navigation -->
@@ -299,6 +322,10 @@ function doPost(e) {
       <button class="nav-item" data-page="page-history">
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
         <span>歷史紀錄</span>
+      </button>
+      <button class="nav-item" data-page="page-stats">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20v-6M6 20V10M18 20V4"/></svg>
+        <span>工時統計</span>
       </button>
       <button class="nav-item" data-page="page-settings">
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -317,6 +344,10 @@ function doPost(e) {
         </div>
         <div class="modal-body">
           <form id="form-clock-out">
+            <div class="form-group">
+              <label for="input-rest-duration">休息時間 (分鐘) <span class="required">*</span></label>
+              <input type="number" id="input-rest-duration" min="0" placeholder="例如：60 (若無休息請填 0)" required value="0">
+            </div>
             <div class="form-group">
               <label for="input-work-desc">本日工作描述 <span class="required">*</span></label>
               <textarea id="input-work-desc" placeholder="請描述今天完成了哪些工作內容..." rows="4" required></textarea>

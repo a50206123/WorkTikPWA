@@ -24,6 +24,8 @@ const pageViews = document.querySelectorAll('.page-view');
 const historyList = document.getElementById('history-list');
 const historyEmpty = document.getElementById('history-empty');
 const historyCount = document.getElementById('history-count');
+const statsList = document.getElementById('stats-list');
+const statsEmpty = document.getElementById('stats-empty');
 const btnExportCsv = document.getElementById('btn-export-csv');
 const btnSyncSheets = document.getElementById('btn-sync-sheets');
 const syncBanner = document.getElementById('sync-banner');
@@ -38,6 +40,7 @@ const modalClockOut = document.getElementById('modal-clock-out');
 const formClockOut = document.getElementById('form-clock-out');
 const inputWorkDesc = document.getElementById('input-work-desc');
 const inputUnfinished = document.getElementById('input-unfinished');
+const inputRestDuration = document.getElementById('input-rest-duration');
 const btnModalCancel = document.getElementById('btn-modal-cancel');
 const btnModalClose = document.getElementById('btn-modal-close');
 const btnModalConfirm = document.getElementById('btn-modal-confirm');
@@ -186,6 +189,10 @@ navItems.forEach(item => {
       if (webhookUrl) {
         fetchCloudRecords(true);
       }
+    }
+    // Render stats if navigating to Stats
+    if (targetPageId === 'page-stats') {
+      renderStats();
     }
   });
 });
@@ -356,6 +363,7 @@ formClockOut.addEventListener('submit', (e) => {
       time: time,
       timestamp: now.getTime(),
       coords: finalCoords,
+      restMinutes: Number(inputRestDuration.value) || 0,
       workDescription: inputWorkDesc.value.trim(),
       unfinishedTasks: inputUnfinished.value.trim()
     };
@@ -402,10 +410,15 @@ function renderHistory() {
     
     let durationBadge = '';
     if (rec.clockOut) {
-      const diffMin = Math.round((rec.clockOut.timestamp - rec.clockIn.timestamp) / 60000);
+      const restMin = rec.clockOut.restMinutes || 0;
+      const rawDiffMin = Math.round((rec.clockOut.timestamp - rec.clockIn.timestamp) / 60000);
+      const diffMin = Math.max(0, rawDiffMin - restMin); // 扣除休息時間
       const h = Math.floor(diffMin / 60);
       const m = diffMin % 60;
-      durationBadge = `<span class="history-badge" style="background: rgba(99, 102, 241, 0.1); color: #a78bfa; border: 1px solid rgba(99, 102, 241, 0.15)">歷時 ${h}h ${m}m (${diffMin} 分)</span>`;
+      durationBadge = `<span class="history-badge" style="background: rgba(99, 102, 241, 0.1); color: #a78bfa; border: 1px solid rgba(99, 102, 241, 0.15)">工時 ${h}h ${m}m (${diffMin} 分)</span>`;
+      if (restMin > 0) {
+        durationBadge += ` <span class="history-badge" style="background: rgba(244, 63, 94, 0.1); color: var(--danger); border: 1px solid rgba(244, 63, 94, 0.15)">休息 ${restMin}m</span>`;
+      }
     }
     
     let inGpsHtml = `<span class="gps-none">無座標</span>`;
@@ -479,6 +492,94 @@ function renderHistory() {
   });
 }
 
+// --- Monthly Stats Calculation & Rendering ---
+function renderStats() {
+  statsList.innerHTML = '';
+  
+  const completedShifts = records.filter(r => r.clockIn && r.clockOut);
+  
+  if (completedShifts.length === 0) {
+    statsEmpty.style.display = 'flex';
+    return;
+  }
+  
+  statsEmpty.style.display = 'none';
+  
+  // Group by YYYY-MM
+  const monthlyData = {};
+  
+  completedShifts.forEach(r => {
+    const month = r.date.substring(0, 7); // "YYYY-MM"
+    if (!monthlyData[month]) {
+      monthlyData[month] = {
+        totalMs: 0,
+        shiftsCount: 0,
+        syncedCount: 0
+      };
+    }
+    
+    const durationMs = r.clockOut.timestamp - r.clockIn.timestamp;
+    const restMs = (r.clockOut.restMinutes || 0) * 60000;
+    const netDurationMs = Math.max(0, durationMs - restMs); // 扣除休息時間
+    monthlyData[month].totalMs += netDurationMs;
+    monthlyData[month].shiftsCount += 1;
+    if (r.synced) {
+      monthlyData[month].syncedCount += 1;
+    }
+  });
+  
+  // Sort months descending
+  const sortedMonths = Object.keys(monthlyData).sort((a, b) => b.localeCompare(a));
+  
+  sortedMonths.forEach(month => {
+    const data = monthlyData[month];
+    const [year, mon] = month.split('-');
+    
+    // Total Hours and Minutes calculation
+    const totalMinutes = Math.round(data.totalMs / 60000);
+    const totalH = Math.floor(totalMinutes / 60);
+    const totalM = totalMinutes % 60;
+    
+    // Average calculation
+    const avgMinutes = Math.round(totalMinutes / data.shiftsCount);
+    const avgH = Math.floor(avgMinutes / 60);
+    const avgM = avgMinutes % 60;
+    
+    // Sync percentage
+    const syncPct = Math.round((data.syncedCount / data.shiftsCount) * 100);
+    
+    const card = document.createElement('div');
+    card.className = 'card stats-card';
+    
+    card.innerHTML = `
+      <div class="stats-month-title">
+        <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>
+        <span>${year} 年 ${mon} 月</span>
+      </div>
+      <div class="stats-main-number">
+        <span class="stats-hours-value">${totalH} 小時 ${totalM} 分鐘</span>
+        <span class="stats-hours-label">當月累計工作時數</span>
+      </div>
+      <div class="stats-grid">
+        <div class="stats-item">
+          <span class="stats-item-label">出勤次數</span>
+          <span class="stats-item-val">${data.shiftsCount} 次</span>
+        </div>
+        <div class="stats-item">
+          <span class="stats-item-label">平均單次工時</span>
+          <span class="stats-item-val">${avgH}h ${avgM}m</span>
+        </div>
+        <div class="stats-item" style="grid-column: span 2; margin-top: 4px; border-top: 1px solid rgba(255,255,255,0.03); padding-top: 8px; display: flex; flex-direction: row; justify-content: space-between; align-items: center;">
+          <span class="stats-item-label">雲端同步率</span>
+          <span class="stats-item-val" style="font-size: 12px; color: ${syncPct === 100 ? 'var(--success)' : 'var(--warning)'}">${data.syncedCount} / ${data.shiftsCount} 筆 (${syncPct}%)</span>
+        </div>
+      </div>
+    `;
+    
+    statsList.appendChild(card);
+  });
+}
+
 // --- CSV Export Logic ---
 btnExportCsv.addEventListener('click', () => {
   if (records.length === 0) {
@@ -486,11 +587,20 @@ btnExportCsv.addEventListener('click', () => {
     return;
   }
   
+  // CSV Headers
   let csvContent = '\uFEFF'; // Add UTF-8 BOM to prevent Chinese character corruption in Excel
-  csvContent += '日期,上班時間,上班緯度,上班經度,下班時間,下班緯度,下班經度,工作時長(分鐘),本日工作描述,未完成事項,同步狀態\r\n';
+  csvContent += '日期,上班時間,上班緯度,上班經度,下班時間,下班緯度,下班經度,休息時間(分鐘),工作時長(分鐘),本日工作描述,未完成事項,同步狀態\r\n';
   
   records.forEach(r => {
-    const durationMin = (r.clockIn && r.clockOut) ? Math.round((r.clockOut.timestamp - r.clockIn.timestamp) / 60000) : '';
+    let restMin = '';
+    let durationMin = '';
+    
+    if (r.clockIn && r.clockOut) {
+      restMin = r.clockOut.restMinutes || 0;
+      const rawDiff = Math.round((r.clockOut.timestamp - r.clockIn.timestamp) / 60000);
+      durationMin = Math.max(0, rawDiff - restMin);
+    }
+    
     const row = [
       r.date,
       r.clockIn.time,
@@ -499,6 +609,7 @@ btnExportCsv.addEventListener('click', () => {
       r.clockOut ? r.clockOut.time : '',
       r.clockOut && r.clockOut.coords ? r.clockOut.coords.latitude : '',
       r.clockOut && r.clockOut.coords ? r.clockOut.coords.longitude : '',
+      restMin,
       durationMin,
       r.clockOut ? `"${r.clockOut.workDescription.replace(/"/g, '""')}"` : '',
       r.clockOut ? `"${r.clockOut.unfinishedTasks.replace(/"/g, '""')}"` : '',

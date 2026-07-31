@@ -359,6 +359,7 @@ formClockOut.addEventListener('submit', (e) => {
       workDescription: inputWorkDesc.value.trim(),
       unfinishedTasks: inputUnfinished.value.trim()
     };
+    activeShift.synced = false; // 標記為未同步，以便將完整的上下班紀錄更新至 Google Sheets
     
     localStorage.setItem('worktik_records', JSON.stringify(records));
     

@@ -226,12 +226,24 @@ function doPost(e) {
       ]);
     }
     
+    var sheetData = sheet.getDataRange().getDisplayValues();
+    
     records.forEach(function(r) {
       var durationMin = "";
       if (r.clockIn && r.clockIn.timestamp && r.clockOut && r.clockOut.timestamp) {
         durationMin = Math.round((r.clockOut.timestamp - r.clockIn.timestamp) / 60000);
       }
-      sheet.appendRow([
+      
+      var foundRowIndex = -1;
+      // 搜尋試算表中是否已存在相同日期與上班時間的打卡紀錄
+      for (var i = 1; i < sheetData.length; i++) {
+        if (sheetData[i][0] === r.date && sheetData[i][1] === (r.clockIn ? r.clockIn.time : "")) {
+          foundRowIndex = i + 1; // 陣列索引 0-based 轉試算表列數 1-based (且跳過標題)
+          break;
+        }
+      }
+      
+      var rowData = [
         r.date || "",
         (r.clockIn && r.clockIn.time) || "",
         (r.clockIn && r.clockIn.coords && r.clockIn.coords.latitude) || "",
@@ -243,7 +255,16 @@ function doPost(e) {
         (r.clockOut && r.clockOut.workDescription) || "",
         (r.clockOut && r.clockOut.unfinishedTasks) || "",
         new Date()
-      ]);
+      ];
+      
+      if (foundRowIndex > -1) {
+        // 原地更新舊資料行
+        var range = sheet.getRange(foundRowIndex, 1, 1, rowData.length);
+        range.setValues([rowData]);
+      } else {
+        // 新增一列
+        sheet.appendRow(rowData);
+      }
     });
     
     return ContentService.createTextOutput(JSON.stringify({ status: "success", count: records.length }))

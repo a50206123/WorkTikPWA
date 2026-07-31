@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#1e1b4b" />
+      <stop offset="50%" stop-color="#0f172a" />
+      <stop offset="100%" stop-color="#020617" />
+    </linearGradient>
+    <linearGradient id="accent-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#6366f1" />
+      <stop offset="100%" stop-color="#3b82f6" />
+    </linearGradient>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="12" result="blur" />
+      <feComposite in="SourceGraphic" in2="blur" operator="over" />
+    </filter>
+  </defs>
+  <!-- Background -->
+  <rect width="512" height="512" rx="128" fill="url(#bg-grad)" />
+  <!-- Inner Ring / Clock face outline -->
+  <circle cx="256" cy="256" r="160" fill="none" stroke="url(#accent-grad)" stroke-width="16" opacity="0.3" />
+  <!-- Clock Hands -->
+  <line x1="256" y1="256" x2="256" y2="150" stroke="url(#accent-grad)" stroke-width="18" stroke-linecap="round" />
+  <line x1="256" y1="256" x2="330" y2="256" stroke="url(#accent-grad)" stroke-width="18" stroke-linecap="round" />
+  <!-- Central Hub -->
+  <circle cx="256" cy="256" r="24" fill="#6366f1" filter="url(#glow)" />
+  <!-- Checkmark overlays clock at bottom-right -->
+  <g transform="translate(300, 300)" filter="url(#glow)">
+    <circle cx="60" cy="60" r="70" fill="#10b981" />
+    <path d="M 30 60 L 50 80 L 90 40" fill="none" stroke="#ffffff" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" />
+  </g>
+</svg>

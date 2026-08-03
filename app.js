@@ -301,6 +301,11 @@ btnClockIn.addEventListener('click', () => {
     
     showToast('上班打卡成功！' + (coords ? ' (已記錄 GPS)' : ' (無 GPS 座標)'), 'success');
     updateAppState();
+    
+    // 如果有設定雲端同步網址，上班打卡時立即同步，以便其他裝置可以看到上班狀態
+    if (webhookUrl) {
+      syncWithGoogleSheets();
+    }
   });
 });
 

@@ -1,4 +1,4 @@
-const CACHE_NAME = 'worktik-pwa-cache-v1';
+const CACHE_NAME = 'worktik-pwa-cache-v1.0.2';
 const ASSETS = [
   './',
   './index.html',

@@ -127,21 +127,17 @@
             <span class="subtitle" id="history-count">共 0 筆紀錄</span>
           </div>
           <div class="button-group">
-            <button id="btn-export-csv" class="btn btn-secondary">
-              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
-                stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                <polyline points="7 10 12 15 17 10" />
-                <line x1="12" y1="15" x2="12" y2="3" />
-              </svg>
+            <button id="btn-add-backfill" class="btn btn-secondary btn-sm" style="padding: 6px 10px; font-size: 11px;">
+              <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+              補打卡
+            </button>
+            <button id="btn-export-csv" class="btn btn-secondary btn-sm" style="padding: 6px 10px; font-size: 11px;">
+              <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
               匯出 CSV
             </button>
-            <button id="btn-sync-sheets" class="btn btn-primary">
-              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none"
-                stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                <path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67" />
-              </svg>
-              一鍵同步
+            <button id="btn-sync-sheets" class="btn btn-primary btn-sm" style="padding: 6px 10px; font-size: 11px;">
+              <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.5 2v6h-6M21.34 15.57a10 10 0 1 1-.57-8.38l5.67-5.67"/></svg>
+              同步
             </button>
           </div>
         </div>
@@ -434,6 +430,52 @@ function doPost(e) {
             <div class="modal-actions">
               <button type="button" id="btn-modal-cancel" class="btn btn-secondary">取消</button>
               <button type="submit" id="btn-modal-confirm" class="btn btn-danger">確認下班打卡</button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal: Backfill / Manual Shift Details -->
+    <div id="modal-backfill" class="modal-overlay">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>新增補打卡紀錄</h3>
+          <button id="btn-backfill-close" class="btn-close">
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+          </button>
+        </div>
+        <div class="modal-body">
+          <form id="form-backfill">
+            <div class="form-group">
+              <label for="input-bf-date">日期 <span class="required">*</span></label>
+              <input type="date" id="input-bf-date" required>
+            </div>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+              <div class="form-group">
+                <label for="input-bf-in-time">上班時間 <span class="required">*</span></label>
+                <input type="time" id="input-bf-in-time" step="1" required>
+              </div>
+              <div class="form-group">
+                <label for="input-bf-out-time">下班時間 <span class="required">*</span></label>
+                <input type="time" id="input-bf-out-time" step="1" required>
+              </div>
+            </div>
+            <div class="form-group">
+              <label for="input-bf-rest">休息時間 (分鐘) <span class="required">*</span></label>
+              <input type="number" id="input-bf-rest" min="0" placeholder="例如：60 (若無休息請填 0)" required value="0">
+            </div>
+            <div class="form-group">
+              <label for="input-bf-desc">本日工作描述 <span class="required">*</span></label>
+              <textarea id="input-bf-desc" placeholder="請描述今天完成了哪些工作內容..." rows="3" required></textarea>
+            </div>
+            <div class="form-group">
+              <label for="input-bf-unfinished">未完成事項 / 明日待辦</label>
+              <textarea id="input-bf-unfinished" placeholder="有什麼未完成的工作？ (選填)" rows="2"></textarea>
+            </div>
+            <div class="modal-actions">
+              <button type="button" id="btn-backfill-cancel" class="btn btn-secondary">取消</button>
+              <button type="submit" id="btn-backfill-confirm" class="btn btn-primary">新增紀錄</button>
             </div>
           </form>
         </div>

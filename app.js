@@ -46,6 +46,19 @@ const btnModalClose = document.getElementById('btn-modal-close');
 const btnModalConfirm = document.getElementById('btn-modal-confirm');
 const modalGpsIndicator = document.getElementById('modal-gps-indicator');
 
+// Backfill Modal Elements
+const btnAddBackfill = document.getElementById('btn-add-backfill');
+const modalBackfill = document.getElementById('modal-backfill');
+const formBackfill = document.getElementById('form-backfill');
+const btnBackfillClose = document.getElementById('btn-backfill-close');
+const btnBackfillCancel = document.getElementById('btn-backfill-cancel');
+const inputBfDate = document.getElementById('input-bf-date');
+const inputBfInTime = document.getElementById('input-bf-in-time');
+const inputBfOutTime = document.getElementById('input-bf-out-time');
+const inputBfRest = document.getElementById('input-bf-rest');
+const inputBfDesc = document.getElementById('input-bf-desc');
+const inputBfUnfinished = document.getElementById('input-bf-unfinished');
+
 // Toast Container
 const toastContainer = document.getElementById('toast-container');
 
@@ -406,94 +419,144 @@ function renderHistory() {
     return timeB - timeA;
   });
   
+  historyList.className = 'history-list';
+  
   sortedRecords.forEach(rec => {
-    const card = document.createElement('div');
-    card.className = `card history-card ${!rec.clockOut ? 'in-progress' : ''}`;
+    const item = document.createElement('div');
+    item.className = 'history-item';
     
     const isSynced = rec.synced;
-    const syncBadge = `<span class="history-badge ${isSynced ? 'sync-yes' : 'sync-no'}">${isSynced ? '已同步' : '未同步'}</span>`;
+    const syncDotClass = isSynced ? 'synced' : 'unsynced';
+    const syncTooltip = isSynced ? '已同步至雲端' : '未同步，點選同步上傳';
     
+    let durationText = '進行中';
     let durationBadge = '';
+    let restMin = 0;
+    
     if (rec.clockOut) {
-      const restMin = rec.clockOut.restMinutes || 0;
+      restMin = rec.clockOut.restMinutes || 0;
       const rawDiffMin = Math.round((rec.clockOut.timestamp - rec.clockIn.timestamp) / 60000);
-      const diffMin = Math.max(0, rawDiffMin - restMin); // 扣除休息時間
+      const diffMin = Math.max(0, rawDiffMin - restMin);
       const h = Math.floor(diffMin / 60);
       const m = diffMin % 60;
-      durationBadge = `<span class="history-badge" style="background: rgba(99, 102, 241, 0.1); color: #a78bfa; border: 1px solid rgba(99, 102, 241, 0.15)">工時 ${h}h ${m}m (${diffMin} 分)</span>`;
-      if (restMin > 0) {
-        durationBadge += ` <span class="history-badge" style="background: rgba(244, 63, 94, 0.1); color: var(--danger); border: 1px solid rgba(244, 63, 94, 0.15)">休息 ${restMin}m</span>`;
-      }
+      durationText = `${h}h ${m}m`;
+      durationBadge = `<span class="history-item-duration">工時 ${durationText}</span>`;
+    } else {
+      durationBadge = `<span class="history-item-duration" style="background: rgba(245, 158, 11, 0.1); color: var(--warning); border-color: rgba(245, 158, 11, 0.15)">進行中</span>`;
     }
     
-    let inGpsHtml = `<span class="gps-none">無座標</span>`;
+    const clockInTimeStr = rec.clockIn ? rec.clockIn.time : '--:--';
+    const clockOutTimeStr = rec.clockOut ? rec.clockOut.time : '進行中...';
+    
+    // GPS Links
+    let inGpsHtml = '<span style="color: var(--text-muted)">無 GPS</span>';
     if (rec.clockIn && rec.clockIn.coords) {
       const lat = rec.clockIn.coords.latitude;
       const lng = rec.clockIn.coords.longitude;
-      inGpsHtml = `<a href="https://www.google.com/maps/search/?api=1&query=${lat},${lng}" target="_blank" rel="noopener" class="gps-link">
-        <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path><circle cx="12" cy="10" r="3"></circle></svg> 地圖位置
-      </a>`;
+      inGpsHtml = `<a href="https://www.google.com/maps/search/?api=1&query=${lat},${lng}" target="_blank" rel="noopener" class="gps-link" style="font-size: 11px;">📍 定位</a>`;
     }
     
-    let outGpsHtml = `<span class="gps-none">無座標</span>`;
-    let outTimeHtml = `<span class="time-val" style="color: var(--text-muted)">--:--:--</span>`;
-    let workHtml = '';
-    
-    if (rec.clockOut) {
-      outTimeHtml = `<span class="time-val">${rec.clockOut.time}</span>`;
-      if (rec.clockOut.coords) {
-        const lat = rec.clockOut.coords.latitude;
-        const lng = rec.clockOut.coords.longitude;
-        outGpsHtml = `<a href="https://www.google.com/maps/search/?api=1&query=${lat},${lng}" target="_blank" rel="noopener" class="gps-link">
-          <svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"></path><circle cx="12" cy="10" r="3"></circle></svg> 地圖位置
-        </a>`;
-      }
-      
-      const unfinishedTxt = rec.clockOut.unfinishedTasks ? rec.clockOut.unfinishedTasks : '無';
-      workHtml = `
-        <div class="work-details">
-          <div class="details-section">
-            <span class="details-label">工作內容：</span>
-            <span class="details-text">${rec.clockOut.workDescription}</span>
-          </div>
-          <div class="details-section">
-            <span class="details-label">未完成事項：</span>
-            <span class="details-text">${unfinishedTxt}</span>
-          </div>
-        </div>
-      `;
-    } else {
-      workHtml = `
-        <div class="work-details" style="border-left: 2px solid var(--warning); background: rgba(245, 158, 11, 0.05)">
-          <span style="color: var(--warning); font-size: 12px; font-weight: 500;">進行中... 尚未完成下班打卡。</span>
-        </div>
-      `;
+    let outGpsHtml = '<span style="color: var(--text-muted)">無 GPS</span>';
+    if (rec.clockOut && rec.clockOut.coords) {
+      const lat = rec.clockOut.coords.latitude;
+      const lng = rec.clockOut.coords.longitude;
+      outGpsHtml = `<a href="https://www.google.com/maps/search/?api=1&query=${lat},${lng}" target="_blank" rel="noopener" class="gps-link" style="font-size: 11px;">📍 定位</a>`;
     }
     
-    card.innerHTML = `
-      <div class="history-card-header">
-        <span class="history-date">${rec.date}</span>
-        <div class="history-badges">
+    const workDesc = rec.clockOut ? rec.clockOut.workDescription : '上班打卡成功，下班尚未登記。';
+    const unfinished = rec.clockOut ? (rec.clockOut.unfinishedTasks || '無') : '--';
+    
+    item.innerHTML = `
+      <div class="history-item-summary">
+        <div class="history-item-left">
+          <svg class="history-arrow" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" width="14" height="14"><polyline points="9 18 15 12 9 6"/></svg>
+          <span class="history-item-date">${rec.date}</span>
+        </div>
+        <div class="history-item-center">
+          ${clockInTimeStr} ~ ${clockOutTimeStr}
+        </div>
+        <div class="history-item-right">
           ${durationBadge}
-          ${syncBadge}
+          <div class="history-sync-dot ${syncDotClass}" title="${syncTooltip}"></div>
         </div>
       </div>
-      <div class="history-times">
-        <div class="time-box">
-          <span class="time-label">上班打卡</span>
-          <span class="time-val">${rec.clockIn.time}</span>
-          ${inGpsHtml}
-        </div>
-        <div class="time-box">
-          <span class="time-label">下班打卡</span>
-          ${outTimeHtml}
-          ${outGpsHtml}
+      <div class="history-item-details">
+        <div class="details-content">
+          <div class="details-grid-row">
+            <div class="details-item-box">
+              <span class="details-box-label">上班時間 & 位置</span>
+              <span class="details-box-val">${clockInTimeStr} (${inGpsHtml})</span>
+            </div>
+            <div class="details-item-box">
+              <span class="details-box-label">下班時間 & 位置</span>
+              <span class="details-box-val">${clockOutTimeStr} (${outGpsHtml})</span>
+            </div>
+          </div>
+          <div class="details-grid-row">
+            <div class="details-item-box">
+              <span class="details-box-label">休息時間</span>
+              <span class="details-box-val">${restMin} 分鐘</span>
+            </div>
+            <div class="details-item-box">
+              <span class="details-box-label">實際工作時長</span>
+              <span class="details-box-val" style="color: #a78bfa">${durationText}</span>
+            </div>
+          </div>
+          <div class="details-item-box">
+            <span class="details-box-label">本日工作描述</span>
+            <span class="details-box-val" style="white-space: pre-wrap; font-weight: normal; line-height: 1.4; color: var(--text-secondary);">${workDesc}</span>
+          </div>
+          <div class="details-item-box">
+            <span class="details-box-label">未完成事項 / 明日待辦</span>
+            <span class="details-box-val ${unfinished !== '無' && unfinished !== '--' ? 'unfinished' : ''}" style="white-space: pre-wrap; font-weight: normal; line-height: 1.4; color: var(--text-secondary);">${unfinished}</span>
+          </div>
+          
+          <button class="btn-delete-record" data-id="${rec.id}">
+            <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg>
+            刪除此紀錄
+          </button>
         </div>
       </div>
-      ${workHtml}
     `;
     
-    historyList.appendChild(card);
+    // Toggle expand event
+    const summary = item.querySelector('.history-item-summary');
+    summary.addEventListener('click', (e) => {
+      const isExpanded = item.classList.contains('expanded');
+      
+      // Close other expanded items
+      document.querySelectorAll('.history-item.expanded').forEach(otherItem => {
+        if (otherItem !== item) {
+          otherItem.classList.remove('expanded');
+          otherItem.querySelector('.history-item-details').style.maxHeight = null;
+        }
+      });
+      
+      if (isExpanded) {
+        item.classList.remove('expanded');
+        item.querySelector('.history-item-details').style.maxHeight = null;
+      } else {
+        item.classList.add('expanded');
+        const details = item.querySelector('.history-item-details');
+        details.style.maxHeight = details.scrollHeight + 'px';
+      }
+    });
+    
+    // Delete record event
+    const btnDelete = item.querySelector('.btn-delete-record');
+    btnDelete.addEventListener('click', (e) => {
+      e.stopPropagation(); // 阻止風琴拉簾觸發
+      const recordId = btnDelete.getAttribute('data-id');
+      
+      if (confirm('確定要刪除這筆打卡紀錄嗎？此動作將只會刪除本地紀錄，若已同步至雲端，請至 Google Sheets 試算表中手動刪除。')) {
+        records = records.filter(r => r.id !== recordId);
+        localStorage.setItem('worktik_records', JSON.stringify(records));
+        showToast('紀錄已成功刪除！', 'info');
+        updateAppState(); // 重新整理狀態
+      }
+    });
+    
+    historyList.appendChild(item);
   });
 }
 
@@ -519,7 +582,8 @@ function renderStats() {
       monthlyData[month] = {
         totalMs: 0,
         shiftsCount: 0,
-        syncedCount: 0
+        syncedCount: 0,
+        datesSet: new Set() // 用於計算不重複的出勤天數
       };
     }
     
@@ -528,6 +592,7 @@ function renderStats() {
     const netDurationMs = Math.max(0, durationMs - restMs); // 扣除休息時間
     monthlyData[month].totalMs += netDurationMs;
     monthlyData[month].shiftsCount += 1;
+    monthlyData[month].datesSet.add(r.date);
     if (r.synced) {
       monthlyData[month].syncedCount += 1;
     }
@@ -539,14 +604,15 @@ function renderStats() {
   sortedMonths.forEach(month => {
     const data = monthlyData[month];
     const [year, mon] = month.split('-');
+    const attendanceDays = data.datesSet.size; // 出勤天數
     
     // Total Hours and Minutes calculation
     const totalMinutes = Math.round(data.totalMs / 60000);
     const totalH = Math.floor(totalMinutes / 60);
     const totalM = totalMinutes % 60;
     
-    // Average calculation
-    const avgMinutes = Math.round(totalMinutes / data.shiftsCount);
+    // Average calculation (平均單日工時：總工時 / 出勤天數)
+    const avgMinutes = Math.round(totalMinutes / attendanceDays);
     const avgH = Math.floor(avgMinutes / 60);
     const avgM = avgMinutes % 60;
     
@@ -567,11 +633,11 @@ function renderStats() {
       </div>
       <div class="stats-grid">
         <div class="stats-item">
-          <span class="stats-item-label">出勤次數</span>
-          <span class="stats-item-val">${data.shiftsCount} 次</span>
+          <span class="stats-item-label">出勤天數</span>
+          <span class="stats-item-val">${attendanceDays} 天</span>
         </div>
         <div class="stats-item">
-          <span class="stats-item-label">平均單次工時</span>
+          <span class="stats-item-label">平均單日工時</span>
           <span class="stats-item-val">${avgH}h ${avgM}m</span>
         </div>
         <div class="stats-item" style="grid-column: span 2; margin-top: 4px; border-top: 1px solid rgba(255,255,255,0.03); padding-top: 8px; display: flex; flex-direction: row; justify-content: space-between; align-items: center;">
@@ -800,6 +866,106 @@ window.addEventListener('offline', () => {
 if (webhookUrl) {
   fetchCloudRecords(true); // Silent fetch on load
 }
+
+// --- Backfill Modal Logic ---
+const openBackfillModal = () => {
+  modalBackfill.classList.add('active');
+  // Set default date to today, times to default shift (09:00 - 18:00)
+  inputBfDate.value = getLocalDateString(new Date());
+  inputBfInTime.value = "09:00:00";
+  inputBfOutTime.value = "18:00:00";
+  inputBfRest.value = "0";
+  inputBfDesc.value = "";
+  inputBfUnfinished.value = "";
+};
+
+const closeBackfillModal = () => {
+  modalBackfill.classList.remove('active');
+};
+
+if (btnAddBackfill) {
+  btnAddBackfill.addEventListener('click', openBackfillModal);
+}
+if (btnBackfillClose) {
+  btnBackfillClose.addEventListener('click', closeBackfillModal);
+}
+if (btnBackfillCancel) {
+  btnBackfillCancel.addEventListener('click', closeBackfillModal);
+}
+
+// Close when clicking outside of modal card
+modalBackfill.addEventListener('click', (e) => {
+  if (e.target === modalBackfill) {
+    closeBackfillModal();
+  }
+});
+
+formBackfill.addEventListener('submit', (e) => {
+  e.preventDefault();
+  
+  const dateVal = inputBfDate.value;
+  const inTimeVal = inputBfInTime.value;
+  const outTimeVal = inputBfOutTime.value;
+  const restVal = Number(inputBfRest.value) || 0;
+  const descVal = inputBfDesc.value.trim();
+  const unfinishedVal = inputBfUnfinished.value.trim();
+  
+  // Format times correctly: Ensure they have seconds, if not (e.g. HH:MM), append :00
+  let formattedInTime = inTimeVal;
+  if (formattedInTime.split(':').length === 2) {
+    formattedInTime += ':00';
+  }
+  let formattedOutTime = outTimeVal;
+  if (formattedOutTime.split(':').length === 2) {
+    formattedOutTime += ':00';
+  }
+  
+  // Validate times
+  // Parse with replace(/-/g, '/') to be Safari-safe
+  const inTimestamp = new Date(dateVal.replace(/-/g, '/') + ' ' + formattedInTime).getTime();
+  const outTimestamp = new Date(dateVal.replace(/-/g, '/') + ' ' + formattedOutTime).getTime();
+  
+  if (isNaN(inTimestamp) || isNaN(outTimestamp)) {
+    showToast('時間格式無效！', 'error');
+    return;
+  }
+  
+  if (outTimestamp <= inTimestamp) {
+    showToast('下班時間必須晚於上班時間！', 'error');
+    return;
+  }
+  
+  const newRecord = {
+    id: 'shift_bf_' + Date.now(),
+    date: dateVal,
+    clockIn: {
+      time: formattedInTime,
+      timestamp: inTimestamp,
+      coords: null // 手動補卡無座標
+    },
+    clockOut: {
+      time: formattedOutTime,
+      timestamp: outTimestamp,
+      coords: null,
+      restMinutes: restVal,
+      workDescription: descVal,
+      unfinishedTasks: unfinishedVal
+    },
+    synced: false
+  };
+  
+  records.push(newRecord);
+  localStorage.setItem('worktik_records', JSON.stringify(records));
+  
+  showToast('補打卡紀錄已手動新增！', 'success');
+  closeBackfillModal();
+  
+  updateAppState(); // Re-render everything
+  
+  if (webhookUrl) {
+    syncWithGoogleSheets();
+  }
+});
 
 // --- Register Service Worker ---
 if ('serviceWorker' in navigator) {

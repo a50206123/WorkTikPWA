@@ -1,6 +1,22 @@
 // Initialize State from LocalStorage
 let records = JSON.parse(localStorage.getItem('worktik_records')) || [];
 let webhookUrl = localStorage.getItem('worktik_webhook_url') || '';
+
+// --- Helper: Sanitize Records (Self-healing cross-day timestamp errors) ---
+function sanitizeRecords(recs) {
+  if (!Array.isArray(recs)) return [];
+  recs.forEach(r => {
+    if (r.clockIn && r.clockOut && r.clockIn.timestamp && r.clockOut.timestamp) {
+      if (r.clockOut.timestamp <= r.clockIn.timestamp) {
+        // 跨日時間戳記自我修復 (加一天 24 小時)
+        r.clockOut.timestamp += 86400000;
+      }
+    }
+  });
+  return recs;
+}
+
+records = sanitizeRecords(records);
 let currentCoords = null;
 let isLocating = false;
 let durationTimerInterval = null;
@@ -711,7 +727,8 @@ async function fetchCloudRecords(silent = false) {
   
   try {
     const response = await fetch(webhookUrl);
-    const cloudRecs = await response.json();
+    let cloudRecs = await response.json();
+    cloudRecs = sanitizeRecords(cloudRecs);
     
     if (Array.isArray(cloudRecs)) {
       const unsynced = records.filter(r => !r.synced);
@@ -923,7 +940,13 @@ formBackfill.addEventListener('submit', (e) => {
   // Validate times
   // Parse with replace(/-/g, '/') to be Safari-safe
   const inTimestamp = new Date(dateVal.replace(/-/g, '/') + ' ' + formattedInTime).getTime();
-  const outTimestamp = new Date(dateVal.replace(/-/g, '/') + ' ' + formattedOutTime).getTime();
+  let outTimestamp = new Date(dateVal.replace(/-/g, '/') + ' ' + formattedOutTime).getTime();
+  
+  // 判斷手動補打卡是否跨日 (下班時間早於上班時間，例如 22:00 上班 ~ 02:00 下班)
+  const isCrossDay = formattedOutTime < formattedInTime;
+  if (isCrossDay) {
+    outTimestamp += 86400000; // 加上 24 小時的毫秒數 (24 * 60 * 60 * 1000)
+  }
   
   if (isNaN(inTimestamp) || isNaN(outTimestamp)) {
     showToast('時間格式無效！', 'error');

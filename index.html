@@ -44,7 +44,7 @@
         </svg>
         <div class="title-container">
           <h1>WorkTik</h1>
-          <span class="app-version">v1.0.3</span>
+          <span class="app-version">v1.0.5</span>
         </div>
       </div>
       <div class="status-badges">
@@ -227,13 +227,21 @@
         synced: true
       };
       
-      // 解析時間戳記供前端計算時長
+      // 解析時間戳記供前端計算時長 (處理跨日加班情況)
       if (record.clockIn && record.clockIn.time) {
         var inDateTime = new Date(record.date.replace(/-/g, '/') + ' ' + record.clockIn.time);
         record.clockIn.timestamp = inDateTime.getTime() || Date.now();
       }
       if (record.clockOut && record.clockOut.time) {
+        var isCrossDay = false;
+        if (record.clockIn && record.clockIn.time) {
+          // 下班時間字串小於上班時間字串代表跨日 (例如 22:00:00 上班，02:00:00 下班)
+          isCrossDay = record.clockOut.time < record.clockIn.time;
+        }
         var outDateTime = new Date(record.date.replace(/-/g, '/') + ' ' + record.clockOut.time);
+        if (isCrossDay) {
+          outDateTime.setDate(outDateTime.getDate() + 1); // 日期加一天
+        }
         record.clockOut.timestamp = outDateTime.getTime() || Date.now();
       }
       

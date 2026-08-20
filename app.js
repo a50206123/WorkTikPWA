@@ -31,6 +31,8 @@ const btnClockOut = document.getElementById('btn-clock-out');
 // Work Duration Display Elements (Replacing GPS display on Dashboard)
 const workDurationDisplay = document.getElementById('work-duration-display');
 const workDurationSub = document.getElementById('work-duration-sub');
+const todayDurationDisplay = document.getElementById('today-duration-display');
+const todayDurationSub = document.getElementById('today-duration-sub');
 
 const gpsBadge = document.getElementById('gps-status-badge');
 
@@ -74,6 +76,15 @@ const inputBfOutTime = document.getElementById('input-bf-out-time');
 const inputBfRest = document.getElementById('input-bf-rest');
 const inputBfDesc = document.getElementById('input-bf-desc');
 const inputBfUnfinished = document.getElementById('input-bf-unfinished');
+
+// Backfill In Modal Elements
+const btnAddBackfillIn = document.getElementById('btn-add-backfill-in');
+const modalBackfillIn = document.getElementById('modal-backfill-in');
+const formBackfillIn = document.getElementById('form-backfill-in');
+const btnBackfillInClose = document.getElementById('btn-backfill-in-close');
+const btnBackfillInCancel = document.getElementById('btn-backfill-in-cancel');
+const inputBfInDate = document.getElementById('input-bf-in-date');
+const inputBfInTimeVal = document.getElementById('input-bf-in-time-val');
 
 // Toast Container
 const toastContainer = document.getElementById('toast-container');
@@ -236,6 +247,53 @@ function hasCompletedShiftToday() {
   return records.some(r => r.date === today && r.clockIn && r.clockOut);
 }
 
+// --- Today's Accumulated Duration Calculation ---
+function updateTodayDuration() {
+  const today = getLocalDateString(new Date());
+  let totalMs = 0;
+  let completedShiftsCount = 0;
+  
+  // Calculate completed shifts for today
+  records.forEach(r => {
+    if (r.date === today && r.clockIn && r.clockOut) {
+      const durationMs = r.clockOut.timestamp - r.clockIn.timestamp;
+      const restMs = (r.clockOut.restMinutes || 0) * 60000;
+      const netDurationMs = Math.max(0, durationMs - restMs);
+      totalMs += netDurationMs;
+      completedShiftsCount++;
+    }
+  });
+
+  const activeShift = getActiveShift();
+  let activeMs = 0;
+  
+  // If there's an active shift today, add its elapsed time to today's total
+  if (activeShift && activeShift.date === today) {
+    activeMs = Date.now() - activeShift.clockIn.timestamp;
+    totalMs += activeMs;
+  }
+  
+  const totalMinutes = Math.round(totalMs / 60000);
+  const h = Math.floor(totalMinutes / 60);
+  const m = totalMinutes % 60;
+  
+  const formattedHours = String(h).padStart(2, '0');
+  const formattedMinutes = String(m).padStart(2, '0');
+  
+  if (todayDurationDisplay) {
+    todayDurationDisplay.textContent = `${formattedHours}:${formattedMinutes}`;
+  }
+  if (todayDurationSub) {
+    let subText = `今日已完成 ${completedShiftsCount} 筆打卡`;
+    if (activeShift && activeShift.date === today) {
+      const activeH = Math.floor(activeMs / 3600000);
+      const activeM = Math.floor((activeMs % 3600000) / 60000);
+      subText += ` (含上班中 ${activeH}小時${activeM}分鐘)`;
+    }
+    todayDurationSub.textContent = subText;
+  }
+}
+
 function updateAppState() {
   const activeShift = getActiveShift();
   
@@ -266,6 +324,8 @@ function updateAppState() {
     
     workDurationDisplay.textContent = '00:00';
     workDurationSub.textContent = '未在上班狀態';
+    
+    updateTodayDuration();
   } 
   else {
     // State B: Clocked in (Active Shift exists)
@@ -291,6 +351,8 @@ function updateAppState() {
       
       workDurationDisplay.textContent = `${formattedHours}:${formattedMinutes}`;
       workDurationSub.textContent = `上班時間：${activeShift.clockIn.time} (${hours}小時${minutes}分鐘)`;
+      
+      updateTodayDuration();
     };
     
     updateTimer();
@@ -984,6 +1046,87 @@ formBackfill.addEventListener('submit', (e) => {
   closeBackfillModal();
   
   updateAppState(); // Re-render everything
+  
+  if (webhookUrl) {
+    syncWithGoogleSheets();
+  }
+});
+
+// --- Backfill In Modal Logic ---
+const openBackfillInModal = () => {
+  if (getActiveShift()) {
+    showToast('您目前已在上班中，請先下班打卡。', 'error');
+    return;
+  }
+  modalBackfillIn.classList.add('active');
+  // Set default date to today, times to current time
+  inputBfInDate.value = getLocalDateString(new Date());
+  inputBfInTimeVal.value = getLocalTimeString(new Date());
+};
+
+const closeBackfillInModal = () => {
+  modalBackfillIn.classList.remove('active');
+};
+
+if (btnAddBackfillIn) {
+  btnAddBackfillIn.addEventListener('click', openBackfillInModal);
+}
+if (btnBackfillInClose) {
+  btnBackfillInClose.addEventListener('click', closeBackfillInModal);
+}
+if (btnBackfillInCancel) {
+  btnBackfillInCancel.addEventListener('click', closeBackfillInModal);
+}
+
+modalBackfillIn.addEventListener('click', (e) => {
+  if (e.target === modalBackfillIn) {
+    closeBackfillInModal();
+  }
+});
+
+formBackfillIn.addEventListener('submit', (e) => {
+  e.preventDefault();
+  
+  if (getActiveShift()) {
+    showToast('您目前已在上班中，請先下班打卡。', 'error');
+    closeBackfillInModal();
+    return;
+  }
+  
+  const dateVal = inputBfInDate.value;
+  const inTimeVal = inputBfInTimeVal.value;
+  
+  let formattedInTime = inTimeVal;
+  if (formattedInTime.split(':').length === 2) {
+    formattedInTime += ':00';
+  }
+  
+  const inTimestamp = new Date(dateVal.replace(/-/g, '/') + ' ' + formattedInTime).getTime();
+  
+  if (isNaN(inTimestamp)) {
+    showToast('時間格式無效！', 'error');
+    return;
+  }
+  
+  const newRecord = {
+    id: 'shift_bf_in_' + Date.now(),
+    date: dateVal,
+    clockIn: {
+      time: formattedInTime,
+      timestamp: inTimestamp,
+      coords: null // 手動補卡無座標
+    },
+    clockOut: null,
+    synced: false
+  };
+  
+  records.push(newRecord);
+  localStorage.setItem('worktik_records', JSON.stringify(records));
+  
+  showToast('補打上班登記成功！現為上班中狀態。', 'success');
+  closeBackfillInModal();
+  
+  updateAppState(); // Re-render everything and enter clocked-in state
   
   if (webhookUrl) {
     syncWithGoogleSheets();

@@ -494,6 +494,7 @@ body {
 .button-group {
   display: flex;
   gap: 8px;
+  flex-wrap: wrap;
 }
 
 /* Empty State */

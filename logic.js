@@ -551,32 +551,53 @@ export function withTimeout(promise, ms = CLOUD_SYNC_TIMEOUT_MS, message = '同�
  * @param {{ offline?: boolean }} [opts]
  * @returns {string}
  */
+/**
+ * 取出 Firebase／SDK 錯誤碼（例如 permission-denied、unauthenticated）。
+ * @param {any} err
+ * @returns {string}
+ */
+export function getCloudErrorCode(err) {
+  const code = err && err.code != null ? String(err.code).trim() : '';
+  return code;
+}
+
+/**
+ * 將 Firebase／網路錯誤轉成使用者看得懂的正體中文說明，並附上錯誤碼。
+ * @param {any} err
+ * @param {{ offline?: boolean }} [opts]
+ * @returns {string}
+ */
 export function describeCloudError(err, opts = {}) {
-  if (opts.offline) {
-    return '目前沒有網路，請連線後再同步';
-  }
-  const code = String(err?.code || '');
+  const code = getCloudErrorCode(err);
   const message = String(err?.message || '');
   const haystack = `${code} ${message}`.toLowerCase();
 
-  if (code === 'worktik/timeout' || haystack.includes('timeout') || haystack.includes('逾時')) {
-    return message && message.includes('逾時') ? message : '同步逾時（15 秒內沒有收到雲端回應），請檢查網路後再試';
+  let text;
+  if (opts.offline) {
+    text = '目前沒有網路，請連線後再同步';
+  } else if (code === 'worktik/timeout' || ((haystack.includes('timeout') || haystack.includes('逾時')) && !haystack.includes('unauthorized-domain'))) {
+    text = message && message.includes('逾時') ? message : '同步逾時（15 秒內沒有收到雲端回應），請檢查網路後再試';
+  } else if (haystack.includes('unauthorized-domain')) {
+    text = '此網域尚未在 Firebase 授權。請到主控台把 a50206123.github.io（以及本機測試用的 localhost）加入授權網域，再到設定頁重新登入';
+  } else if (haystack.includes('permission-denied') || haystack.includes('missing or insufficient permissions')) {
+    text = '沒有權限讀寫雲端資料。最常見原因是 Firestore 仍是正式模式的預設規則（全部拒絕）。請到 Firebase 主控台「Firestore Database → 規則」貼上本專案 firestore.rules 後按「發布」';
+  } else if (haystack.includes('failed-precondition') || (haystack.includes('not-found') && haystack.includes('database'))) {
+    text = '找不到 Firestore 資料庫，或資料庫尚未建立。請到 Firebase 主控台建立 Firestore（區域選 asia-east1）並發布安全規則';
+  } else if (haystack.includes('unsupported field value: undefined')) {
+    text = '寫入資料含有 Firestore 不接受的空欄位（undefined），請再試一次；若持續發生請回報';
+  } else if (haystack.includes('unauthenticated') || haystack.includes('auth/user-token-expired') || haystack.includes('auth/invalid-user-token')) {
+    text = '尚未登入或登入已過期，請到設定頁用 Google 重新登入';
+  } else if (haystack.includes('network-request-failed') || haystack.includes('unavailable') || haystack.includes('failed to get document because the client is offline')) {
+    text = '目前無法連上雲端，請檢查網路後再試';
+  } else if (haystack.includes('請先登入')) {
+    text = '尚未登入 Google 帳號，請到設定頁登入後再同步';
+  } else {
+    text = message ? `雲端寫入失敗：${message}` : '雲端寫入失敗，請稍後再試';
   }
-  if (haystack.includes('unauthorized-domain')) {
-    return '此網域尚未在 Firebase 授權。請到主控台把 a50206123.github.io（以及本機測試用的 localhost）加入授權網域，再到設定頁重新登入';
+
+  if (code && !opts.offline && !text.includes(code)) {
+    text = `${text}（錯誤碼：${code}）`;
   }
-  if (haystack.includes('permission-denied') || haystack.includes('missing or insufficient permissions')) {
-    return '沒有權限讀寫雲端資料。請確認已用 Google 登入，且 Firestore 安全規則已發布';
-  }
-  if (haystack.includes('unauthenticated') || haystack.includes('auth/user-token-expired') || haystack.includes('auth/invalid-user-token')) {
-    return '尚未登入或登入已過期，請到設定頁用 Google 重新登入';
-  }
-  if (haystack.includes('network-request-failed') || haystack.includes('unavailable') || haystack.includes('failed to get document because the client is offline')) {
-    return '目前無法連上雲端，請檢查網路後再試';
-  }
-  if (haystack.includes('請先登入')) {
-    return '尚未登入 Google 帳號，請到設定頁登入後再同步';
-  }
-  return message ? `同步失敗：${message}` : '同步失敗，請稍後再試';
+  return text;
 }
 

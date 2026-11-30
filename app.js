@@ -404,10 +404,10 @@ async function persistShift(rec) {
     rec.synced = true;
     saveRecordsLocal();
   } catch (err) {
-    console.error('寫入 Firestore 失敗：', err);
+    console.error('寫入 Firestore 失敗：', err?.code || '', err);
     rec.synced = false;
     saveRecordsLocal();
-    showToast(`雲端寫入失敗：${err.message || '請稍後再同步'}`, 'error');
+    showToast(describeCloudError(err, { offline: typeof navigator !== 'undefined' && navigator.onLine === false }), 'error');
   }
 }
 
@@ -427,8 +427,8 @@ async function deleteShiftById(id) {
     try {
       await cloudStore.remove(id);
     } catch (err) {
-      console.error('刪除 Firestore 班次失敗：', err);
-      showToast(`雲端刪除失敗：${err.message || '請稍後再試'}`, 'error');
+      console.error('刪除 Firestore 班次失敗：', err?.code || '', err);
+      showToast(describeCloudError(err, { offline: typeof navigator !== 'undefined' && navigator.onLine === false }), 'error');
       throw err;
     }
   }

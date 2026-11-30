@@ -290,9 +290,14 @@ export class FirestoreStore {
         : firestoreMod.persistentMultipleTabManager();
       db = firestoreMod.initializeFirestore(app, {
         localCache: firestoreMod.persistentLocalCache({ tabManager }),
+        ignoreUndefinedProperties: true,
       });
     } catch {
-      db = firestoreMod.getFirestore(app);
+      try {
+        db = firestoreMod.initializeFirestore(app, { ignoreUndefinedProperties: true });
+      } catch {
+        db = firestoreMod.getFirestore(app);
+      }
     }
 
     try {

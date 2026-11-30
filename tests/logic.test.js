@@ -15,6 +15,7 @@ import {
   stableShiftId,
   describeCloudError,
   withTimeout,
+  toFirestoreShift,
 } from '../logic.js';
 
 function shift(partial) {
@@ -229,5 +230,39 @@ describe('describeCloudError', () => {
     assert.match(describeCloudError({ code: 'unauthenticated' }), /登入/);
     assert.match(describeCloudError({ code: 'worktik/timeout', message: '同步逾時（15 秒內沒有收到雲端回應）' }), /逾時/);
     assert.match(describeCloudError(new Error('請先登入 Google 帳號')), /設定頁登入/);
+  });
+
+  it('會在訊息中附上真實的 Firebase 錯誤碼', () => {
+    const denied = describeCloudError({
+      code: 'permission-denied',
+      message: 'Missing or insufficient permissions.',
+    });
+    assert.match(denied, /firestore\.rules|發布/);
+    assert.match(denied, /錯誤碼：permission-denied/);
+
+    const unauth = describeCloudError({ code: 'unauthenticated', message: 'Missing or insufficient permissions.' });
+    assert.match(unauth, /錯誤碼：unauthenticated/);
+
+    const pre = describeCloudError({ code: 'failed-precondition', message: 'The Firestore database does not exist' });
+    assert.match(pre, /資料庫尚未建立|asia-east1/);
+    assert.match(pre, /錯誤碼：failed-precondition/);
+  });
+});
+
+describe('toFirestoreShift', () => {
+  it('會移除巢狀 undefined 欄位，並保留 clockOut null', () => {
+    const doc = toFirestoreShift({
+      id: 'shift_1',
+      date: '2026-11-30',
+      clockIn: { time: '09:00:00', timestamp: 1, coords: { latitude: 25.0, longitude: 121.5, accuracy: undefined } },
+      clockOut: null,
+      extra: undefined,
+    });
+    assert.equal(doc.id, 'shift_1');
+    assert.equal(doc.clockOut, null);
+    assert.deepEqual(doc.clockIn.coords, { latitude: 25.0, longitude: 121.5 });
+    assert.equal('extra' in doc, false);
+    assert.equal('accuracy' in doc.clockIn.coords, false);
+    assert.ok(typeof doc.updatedAt === 'string');
   });
 });

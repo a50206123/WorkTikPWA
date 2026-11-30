@@ -546,12 +546,6 @@ export function withTimeout(promise, ms = CLOUD_SYNC_TIMEOUT_MS, message = '同�
 }
 
 /**
- * 將 Firebase／網路錯誤轉成使用者看得懂的正體中文說明。
- * @param {any} err
- * @param {{ offline?: boolean }} [opts]
- * @returns {string}
- */
-/**
  * 取出 Firebase／SDK 錯誤碼（例如 permission-denied、unauthenticated）。
  * @param {any} err
  * @returns {string}
@@ -559,6 +553,46 @@ export function withTimeout(promise, ms = CLOUD_SYNC_TIMEOUT_MS, message = '同�
 export function getCloudErrorCode(err) {
   const code = err && err.code != null ? String(err.code).trim() : '';
   return code;
+}
+
+/**
+ * 是否為 Firestore 權限被拒（常見於規則尚未發布）。
+ * @param {any} err
+ * @returns {boolean}
+ */
+export function isPermissionDeniedError(err) {
+  const code = getCloudErrorCode(err).toLowerCase();
+  const message = String(err?.message || '').toLowerCase();
+  return code === 'permission-denied' || message.includes('missing or insufficient permissions');
+}
+
+/**
+ * 這類錯誤重試無效，應停止持續寫入／監聽，並讓提示停留到使用者關閉。
+ * @param {any} err
+ * @param {{ offline?: boolean }} [opts]
+ * @returns {boolean}
+ */
+export function isStickyCloudError(err, opts = {}) {
+  if (opts.offline) return false;
+  const haystack = `${getCloudErrorCode(err)} ${err?.message || ''}`.toLowerCase();
+  return isPermissionDeniedError(err)
+    || haystack.includes('failed-precondition')
+    || haystack.includes('unauthenticated')
+    || haystack.includes('unauthorized-domain');
+}
+
+/**
+ * 用來判斷是否為同一則提示：同一個錯誤碼（或同一則訊息）只保留一則。
+ * @param {string} type
+ * @param {string} message
+ * @param {string} [code]
+ * @returns {string}
+ */
+export function cloudToastKey(type, message, code) {
+  const kind = type || 'info';
+  const errCode = String(code || '').trim();
+  if (errCode) return `${kind}:${errCode}`;
+  return `${kind}:${String(message || '')}`;
 }
 
 /**

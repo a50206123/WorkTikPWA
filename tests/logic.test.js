@@ -16,6 +16,10 @@ import {
   describeCloudError,
   withTimeout,
   toFirestoreShift,
+  getCloudErrorCode,
+  isPermissionDeniedError,
+  isStickyCloudError,
+  cloudToastKey,
 } from '../logic.js';
 
 function shift(partial) {
@@ -246,6 +250,21 @@ describe('describeCloudError', () => {
     const pre = describeCloudError({ code: 'failed-precondition', message: 'The Firestore database does not exist' });
     assert.match(pre, /資料庫尚未建立|asia-east1/);
     assert.match(pre, /錯誤碼：failed-precondition/);
+  });
+
+  it('同一個錯誤碼會得到同一則提示鍵，權限錯誤應固定顯示', () => {
+    const denied = { code: 'permission-denied', message: 'Missing or insufficient permissions.' };
+    assert.equal(isPermissionDeniedError(denied), true);
+    assert.equal(isStickyCloudError(denied), true);
+    assert.equal(getCloudErrorCode(denied), 'permission-denied');
+    assert.equal(
+      cloudToastKey('error', describeCloudError(denied), getCloudErrorCode(denied)),
+      'error:permission-denied'
+    );
+    assert.equal(
+      cloudToastKey('error', '另一則相同錯誤碼的文字', 'permission-denied'),
+      'error:permission-denied'
+    );
   });
 });
 

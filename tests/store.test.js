@@ -5,7 +5,7 @@ import {
   mergeCloudAndLocal,
   previewSheetImport,
 } from '../logic.js';
-import { MemoryCloudStore, pullAndMerge } from '../store.js';
+import { FirestoreStore, MemoryCloudStore, openDefaultFirestore, pullAndMerge, DEFAULT_FIRESTORE_DATABASE_ID } from '../store.js';
 import { withTimeout } from '../logic.js';
 
 function shift(partial) {
@@ -115,5 +115,138 @@ describe('同步逾時', () => {
     assert.equal(cloud.length, 1);
     assert.equal(cloud[0].id, 'shift_active_other');
     assert.equal(cloud[0].clockOut, null);
+  });
+});
+
+
+function deniedError() {
+  const err = new Error('Missing or insufficient permissions.');
+  err.code = 'permission-denied';
+  return err;
+}
+
+function createMockFirestoreStore(opts = {}) {
+  const unsubCalls = { count: 0 };
+  const setDocCalls = { count: 0 };
+  const initCalls = [];
+  let onErrorCb = null;
+  const errorsToFire = opts.errorsToFire || [];
+  const firestoreMod = {
+    collection: () => ({ path: 'col' }),
+    doc: () => ({ path: 'doc' }),
+    onSnapshot: (_query, _onNext, onError) => {
+      onErrorCb = onError;
+      if (errorsToFire.length) {
+        const pending = errorsToFire.splice(0);
+        queueMicrotask(() => {
+          for (const err of pending) onError(err);
+        });
+      }
+      return () => {
+        unsubCalls.count += 1;
+      };
+    },
+    setDoc: async () => {
+      setDocCalls.count += 1;
+      if (opts.writeError) throw opts.writeError;
+    },
+    deleteDoc: async () => {},
+  };
+  const authMod = {
+    onAuthStateChanged: (_auth, cb) => {
+      cb(opts.user || { uid: 'u1', email: 'test@example.com' });
+      return () => {};
+    },
+    signOut: async () => {},
+  };
+  const store = new FirestoreStore({
+    app: {},
+    auth: { currentUser: opts.user || { uid: 'u1', email: 'test@example.com' } },
+    db: {},
+    appMod: {},
+    authMod,
+    firestoreMod,
+  });
+  return {
+    store,
+    unsubCalls,
+    setDocCalls,
+    fireErrors: (errs) => {
+      for (const err of errs) onErrorCb(err);
+    },
+    firestoreMod,
+    initCalls,
+  };
+}
+
+describe('openDefaultFirestore', () => {
+  it('一律連到 (default) 資料庫，不使用命名資料庫', () => {
+    assert.equal(DEFAULT_FIRESTORE_DATABASE_ID, '(default)');
+    const calls = [];
+    const fake = {
+      initializeFirestore: (app, settings, databaseId) => {
+        calls.push({ app, settings, databaseId });
+        return { id: databaseId };
+      },
+    };
+    const db = openDefaultFirestore(fake, { name: 'app' }, { ignoreUndefinedProperties: true });
+    assert.equal(db.id, '(default)');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].databaseId, '(default)');
+  });
+});
+
+describe('FirestoreStore 權限錯誤', () => {
+  it('onSnapshot 多次 permission-denied 只通知一次並取消監聽', async () => {
+    const denied = deniedError();
+    const { store, unsubCalls } = createMockFirestoreStore({
+      errorsToFire: [denied, denied, denied],
+    });
+    const heard = [];
+    store.subscribe(() => {}, (err) => heard.push(err));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(heard.length, 1);
+    assert.equal(heard[0].code, 'permission-denied');
+    assert.equal(store.isCloudBlocked(), true);
+    assert.ok(unsubCalls.count >= 1);
+
+    const heardAgain = [];
+    store.subscribe(() => {}, (err) => heardAgain.push(err));
+    assert.equal(heardAgain.length, 1);
+    assert.equal(heardAgain[0].code, 'permission-denied');
+  });
+
+  it('權限被拒後寫入會立刻失敗，不再打到雲端', async () => {
+    const denied = deniedError();
+    const { store, setDocCalls } = createMockFirestoreStore({ errorsToFire: [denied] });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(store.isCloudBlocked(), true);
+    await assert.rejects(
+      () => store.upsert({
+        id: 'shift_1',
+        date: '2026-11-30',
+        clockIn: { time: '09:00:00', timestamp: 1, coords: null },
+        clockOut: null,
+      }),
+      (err) => err.code === 'permission-denied'
+    );
+    assert.equal(setDocCalls.count, 0);
+  });
+
+  it('清除封鎖後可再嘗試寫入', async () => {
+    const denied = deniedError();
+    const { store, setDocCalls } = createMockFirestoreStore({ errorsToFire: [denied] });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    store.clearCloudBlock();
+    store.resumeListening();
+    const saved = await store.upsert({
+      id: 'shift_2',
+      date: '2026-11-30',
+      clockIn: { time: '09:00:00', timestamp: 1, coords: null },
+      clockOut: null,
+    });
+    assert.equal(saved.id, 'shift_2');
+    assert.equal(setDocCalls.count, 1);
+    assert.equal(store.isCloudBlocked(), false);
   });
 });

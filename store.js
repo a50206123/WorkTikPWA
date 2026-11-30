@@ -7,6 +7,7 @@
 import {
   CLOUD_SYNC_TIMEOUT_MS,
   assignStableIds,
+  isStickyCloudError,
   mergeCloudAndLocal,
   normalizeShift,
   sanitizeRecords,
@@ -22,6 +23,8 @@ const FIREBASE_CDN_BASE = 'https://www.gstatic.com/firebasejs/13.4.0';
 const FIRESTORE_APP_NAME = 'worktik-pwa';
 const FIRESTORE_BATCH_LIMIT = 400;
 const SHIFTS_COLLECTION = 'worktikShifts';
+/** 一律連到專案的預設資料庫，不使用命名資料庫。 */
+export const DEFAULT_FIRESTORE_DATABASE_ID = '(default)';
 
 /** 彈窗登入失敗時改用重新導向登入的錯誤碼清單 */
 const POPUP_FALLBACK_CODES = new Set([
@@ -44,6 +47,37 @@ export function detectIOS() {
   const ua = navigator.userAgent || '';
   if (/iP(hone|ad|od)/i.test(ua)) return true;
   return navigator.platform === 'MacIntel' && Number(navigator.maxTouchPoints || 0) > 1;
+}
+
+/**
+ * 開啟預設 Firestore 資料庫（(default)），避免連到命名資料庫。
+ * @param {any} firestoreMod
+ * @param {any} app
+ * @param {Record<string, any>} [settings]
+ * @returns {any}
+ */
+export function openDefaultFirestore(firestoreMod, app, settings) {
+  const databaseId = DEFAULT_FIRESTORE_DATABASE_ID;
+  const withSettings = settings && typeof settings === 'object' ? settings : {};
+  if (typeof firestoreMod.initializeFirestore === 'function') {
+    try {
+      return firestoreMod.initializeFirestore(app, withSettings, databaseId);
+    } catch {
+      try {
+        return firestoreMod.initializeFirestore(app, withSettings);
+      } catch {
+        // 改走 getFirestore
+      }
+    }
+  }
+  if (typeof firestoreMod.getFirestore === 'function') {
+    try {
+      return firestoreMod.getFirestore(app, databaseId);
+    } catch {
+      return firestoreMod.getFirestore(app);
+    }
+  }
+  throw new Error('無法初始化 Firestore');
 }
 
 /**
@@ -244,6 +278,10 @@ export class FirestoreStore {
     this._unsubShifts = null;
     this._hasSnap = false;
     this._snapWaiters = [];
+    this._errorSubscribers = new Set();
+    this._lastCloudError = null;
+    this._lastListenErrorCode = '';
+    this._cloudBlocked = false;
     this._unsubAuth = authMod.onAuthStateChanged(auth, (user) => {
       this.user = user || null;
       if (this.user) {
@@ -282,23 +320,17 @@ export class FirestoreStore {
     const app = appMod.initializeApp(config, FIRESTORE_APP_NAME);
     const auth = authMod.getAuth(app);
 
-    let db;
-    try {
-      const isIOS = detectIOS();
-      const tabManager = isIOS && typeof firestoreMod.persistentSingleTabManager === 'function'
-        ? firestoreMod.persistentSingleTabManager({ forceOwnership: true })
-        : firestoreMod.persistentMultipleTabManager();
-      db = firestoreMod.initializeFirestore(app, {
-        localCache: firestoreMod.persistentLocalCache({ tabManager }),
-        ignoreUndefinedProperties: true,
-      });
-    } catch {
-      try {
-        db = firestoreMod.initializeFirestore(app, { ignoreUndefinedProperties: true });
-      } catch {
-        db = firestoreMod.getFirestore(app);
-      }
+    const isIOS = detectIOS();
+    const tabManager = isIOS && typeof firestoreMod.persistentSingleTabManager === 'function'
+      ? firestoreMod.persistentSingleTabManager({ forceOwnership: true })
+      : (typeof firestoreMod.persistentMultipleTabManager === 'function'
+        ? firestoreMod.persistentMultipleTabManager()
+        : undefined);
+    const settings = { ignoreUndefinedProperties: true };
+    if (tabManager && typeof firestoreMod.persistentLocalCache === 'function') {
+      settings.localCache = firestoreMod.persistentLocalCache({ tabManager });
     }
+    const db = openDefaultFirestore(firestoreMod, app, settings);
 
     try {
       await withTimeout(authMod.getRedirectResult(auth), CLOUD_SYNC_TIMEOUT_MS, '登入狀態確認逾時，請重新整理後再試');
@@ -351,6 +383,7 @@ export class FirestoreStore {
   }
 
   _attachSnapshots(uid) {
+    if (this._cloudBlocked) return;
     this._detachSnapshots();
     this._hasSnap = false;
     const { onSnapshot } = this._firestoreMod;
@@ -365,10 +398,65 @@ export class FirestoreStore {
         this._resolveSnapWaiters();
       },
       (err) => {
-        console.error('監聽打卡紀錄失敗：', err);
-        this._resolveSnapWaiters(err);
+        console.error('監聽打卡紀錄失敗：', err?.code || '', err);
+        this._handleListenError(err);
       }
     );
+  }
+
+  _notifyListenError(err) {
+    for (const cb of this._errorSubscribers) {
+      cb(err);
+    }
+  }
+
+  /**
+   * 記錄雲端錯誤；權限類錯誤會停止監聽並避免持續重試。
+   * @param {any} err
+   */
+  noteCloudError(err) {
+    if (!err) return;
+    this._lastCloudError = err;
+    if (isStickyCloudError(err)) {
+      this._cloudBlocked = true;
+      this._detachSnapshots();
+    }
+  }
+
+  isCloudBlocked() {
+    return !!this._cloudBlocked;
+  }
+
+  getLastCloudError() {
+    return this._lastCloudError;
+  }
+
+  clearCloudBlock() {
+    this._cloudBlocked = false;
+    this._lastCloudError = null;
+    this._lastListenErrorCode = '';
+  }
+
+  resumeListening() {
+    if (!this.user || !this.user.uid) return;
+    this._attachSnapshots(this.user.uid);
+  }
+
+  _handleListenError(err) {
+    const code = String(err?.code || '');
+    const already = this._lastListenErrorCode !== '' && this._lastListenErrorCode === code;
+    this.noteCloudError(err);
+    this._lastListenErrorCode = code || this._lastListenErrorCode || 'listen-error';
+    this._resolveSnapWaiters(err);
+    if (!already) {
+      this._notifyListenError(err);
+    }
+  }
+
+  _throwIfBlocked() {
+    if (this._cloudBlocked && this._lastCloudError) {
+      throw this._lastCloudError;
+    }
   }
 
   _detachSnapshots() {
@@ -386,6 +474,7 @@ export class FirestoreStore {
    */
   async waitForFirstSnapshot(timeoutMs = CLOUD_SYNC_TIMEOUT_MS) {
     this._requireUid();
+    this._throwIfBlocked();
     if (this._hasSnap) {
       return this._shifts.map((r) => normalizeShift(r, { fromCloud: true }));
     }
@@ -401,10 +490,15 @@ export class FirestoreStore {
     return () => this._authSubscribers.delete(cb);
   }
 
-  subscribe(cb) {
-    this._dataSubscribers.add(cb);
-    cb(this._shifts.map((r) => normalizeShift(r, { fromCloud: true })));
-    return () => this._dataSubscribers.delete(cb);
+  subscribe(onData, onError) {
+    this._dataSubscribers.add(onData);
+    if (onError) this._errorSubscribers.add(onError);
+    onData(this._shifts.map((r) => normalizeShift(r, { fromCloud: true })));
+    if (onError && this._lastCloudError) onError(this._lastCloudError);
+    return () => {
+      this._dataSubscribers.delete(onData);
+      if (onError) this._errorSubscribers.delete(onError);
+    };
   }
 
   async signIn() {
@@ -421,6 +515,7 @@ export class FirestoreStore {
 
   async signOut() {
     this._detachSnapshots();
+    this.clearCloudBlock();
     this._shifts = [];
     this._notifyData();
     await this._authMod.signOut(this._auth);
@@ -428,6 +523,7 @@ export class FirestoreStore {
 
   async loadAll(timeoutMs = CLOUD_SYNC_TIMEOUT_MS) {
     const uid = this._requireUid();
+    this._throwIfBlocked();
     const { getDocsFromServer, getDocsFromCache, getDocs } = this._firestoreMod;
     const col = this._shiftsCollection(uid);
     const mapSnap = (snap) =>
@@ -459,9 +555,15 @@ export class FirestoreStore {
 
   async upsert(rec) {
     const uid = this._requireUid();
+    this._throwIfBlocked();
     const { setDoc } = this._firestoreMod;
     const payload = toFirestoreShift(rec);
-    await withTimeout(setDoc(this._shiftDoc(uid, payload.id), payload), CLOUD_SYNC_TIMEOUT_MS, '寫入雲端逾時，請檢查網路後再試');
+    try {
+      await withTimeout(setDoc(this._shiftDoc(uid, payload.id), payload), CLOUD_SYNC_TIMEOUT_MS, '寫入雲端逾時，請檢查網路後再試');
+    } catch (err) {
+      this.noteCloudError(err);
+      throw err;
+    }
     const n = normalizeShift(payload, { fromCloud: true });
     const idx = this._shifts.findIndex((r) => r.id === n.id);
     if (idx >= 0) this._shifts[idx] = n;
@@ -471,13 +573,20 @@ export class FirestoreStore {
 
   async remove(id) {
     const uid = this._requireUid();
+    this._throwIfBlocked();
     const { deleteDoc } = this._firestoreMod;
-    await withTimeout(deleteDoc(this._shiftDoc(uid, id)), CLOUD_SYNC_TIMEOUT_MS, '刪除雲端資料逾時，請檢查網路後再試');
+    try {
+      await withTimeout(deleteDoc(this._shiftDoc(uid, id)), CLOUD_SYNC_TIMEOUT_MS, '刪除雲端資料逾時，請檢查網路後再試');
+    } catch (err) {
+      this.noteCloudError(err);
+      throw err;
+    }
     this._shifts = this._shifts.filter((r) => r.id !== id);
   }
 
   async importMany(recs) {
     const uid = this._requireUid();
+    this._throwIfBlocked();
     const { writeBatch, doc } = this._firestoreMod;
     const list = Array.isArray(recs) ? recs : [];
     const saved = [];
@@ -490,7 +599,12 @@ export class FirestoreStore {
         batch.set(doc(this._db, 'users', uid, SHIFTS_COLLECTION, payload.id), payload);
         saved.push(normalizeShift(payload, { fromCloud: true }));
       });
-      await withTimeout(batch.commit(), CLOUD_SYNC_TIMEOUT_MS, '匯入雲端逾時，請檢查網路後再試');
+      try {
+        await withTimeout(batch.commit(), CLOUD_SYNC_TIMEOUT_MS, '匯入雲端逾時，請檢查網路後再試');
+      } catch (err) {
+        this.noteCloudError(err);
+        throw err;
+      }
     }
 
     saved.forEach((n) => {

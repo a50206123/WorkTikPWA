@@ -973,11 +973,41 @@ body {
   border: 1px solid rgba(255, 255, 255, 0.08);
   box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.3);
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
   opacity: 0;
   transform: translateY(-20px);
   transition: all var(--transition-normal);
+  pointer-events: auto;
+}
+
+.toast-icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.toast-message {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.45;
+}
+
+.toast-close {
+  flex-shrink: 0;
+  margin: -4px -6px -4px 0;
+  padding: 0 6px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.8;
+}
+
+.toast-close:hover,
+.toast-close:focus {
+  opacity: 1;
 }
 
 .toast.show {

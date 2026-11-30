@@ -2,8 +2,11 @@ import {
   CLOUD_SYNC_TIMEOUT_MS,
   assignStableIds,
   deleteRecordById,
+  cloudToastKey,
   describeCloudError,
   formatImportPreviewMessage,
+  getCloudErrorCode,
+  isStickyCloudError,
   parseFirebaseConfig,
   previewSheetImport,
   mergeCloudAndLocal,
@@ -139,31 +142,79 @@ setInterval(updateClock, 1000);
 updateClock();
 
 // --- Toast System ---
-function showToast(message, type = 'info') {
+function findToastByKey(key) {
+  if (!toastContainer) return null;
+  return Array.from(toastContainer.querySelectorAll('[data-toast-key]')).find((el) => el.dataset.toastKey === key) || null;
+}
+
+function dismissToastEl(toast) {
+  if (!toast || toast.dataset.closing === '1') return;
+  toast.dataset.closing = '1';
+  if (toast._hideTimer) {
+    clearTimeout(toast._hideTimer);
+    toast._hideTimer = null;
+  }
+  toast.classList.remove('show');
+  setTimeout(() => toast.remove(), 400);
+}
+
+function showToast(message, type = 'info', opts = {}) {
+  if (!toastContainer) return;
+  const key = opts.key || cloudToastKey(type, message, opts.code);
+  const existing = findToastByKey(key);
+  if (existing && existing.dataset.closing !== '1') {
+    return;
+  }
+
   const toast = document.createElement('div');
   toast.className = `toast ${type}`;
-  
-  // Icon mapping
-  let icon = '';
+  toast.dataset.toastKey = key;
+  toast.setAttribute('role', type === 'error' ? 'alert' : 'status');
+
+  const iconWrap = document.createElement('span');
+  iconWrap.className = 'toast-icon';
+  iconWrap.setAttribute('aria-hidden', 'true');
   if (type === 'success') {
-    icon = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
+    iconWrap.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>`;
   } else if (type === 'error') {
-    icon = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`;
+    iconWrap.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`;
   } else {
-    icon = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`;
+    iconWrap.innerHTML = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`;
   }
-  
-  toast.innerHTML = `${icon} <span>${message}</span>`;
+
+  const text = document.createElement('span');
+  text.className = 'toast-message';
+  text.textContent = String(message || '');
+
+  const close = document.createElement('button');
+  close.type = 'button';
+  close.className = 'toast-close';
+  close.setAttribute('aria-label', '關閉提示');
+  close.textContent = '×';
+  close.addEventListener('click', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    dismissToastEl(toast);
+  });
+
+  toast.append(iconWrap, text, close);
   toastContainer.appendChild(toast);
-  
-  // Trigger animation
   setTimeout(() => toast.classList.add('show'), 50);
-  
-  // Remove after 3 seconds
-  setTimeout(() => {
-    toast.classList.remove('show');
-    setTimeout(() => toast.remove(), 400);
-  }, 3000);
+
+  const sticky = !!opts.sticky;
+  if (!sticky) {
+    const duration = type === 'error' ? 6000 : 3000;
+    toast._hideTimer = setTimeout(() => dismissToastEl(toast), duration);
+  }
+}
+
+function showCloudError(err, opts = {}) {
+  const offline = opts.offline ?? (typeof navigator !== 'undefined' && navigator.onLine === false);
+  const message = describeCloudError(err, { offline });
+  showToast(message, 'error', {
+    code: getCloudErrorCode(err) || (offline ? 'offline' : ''),
+    sticky: isStickyCloudError(err, { offline }),
+  });
 }
 
 // --- GPS Geolocation Controller ---
@@ -393,31 +444,48 @@ function saveRecordsLocal() {
 }
 
 async function persistShift(rec) {
-  if (!rec) return;
+  if (!rec) return false;
   rec.id = rec.id || ('shift_' + Date.now());
   rec.synced = false;
   saveRecordsLocal();
-  if (!isCloudReady()) return;
+  if (!isCloudReady()) return false;
+  if (cloudStore && typeof cloudStore.isCloudBlocked === 'function' && cloudStore.isCloudBlocked()) {
+    const blocked = typeof cloudStore.getLastCloudError === 'function' ? cloudStore.getLastCloudError() : null;
+    if (blocked) showCloudError(blocked);
+    rec.synced = false;
+    saveRecordsLocal();
+    return false;
+  }
   try {
     const saved = await cloudStore.upsert(rec);
     rec.id = saved.id;
     rec.synced = true;
     saveRecordsLocal();
+    return true;
   } catch (err) {
     console.error('寫入 Firestore 失敗：', err?.code || '', err);
     rec.synced = false;
     saveRecordsLocal();
-    showToast(describeCloudError(err, { offline: typeof navigator !== 'undefined' && navigator.onLine === false }), 'error');
+    showCloudError(err);
+    return false;
   }
 }
 
 async function persistAllUnsynced() {
   const unsynced = records.filter((r) => !r.synced);
   if (!isCloudReady() || unsynced.length === 0) return 0;
+  let uploaded = 0;
   for (const rec of unsynced) {
-    await persistShift(rec);
+    if (cloudStore && typeof cloudStore.isCloudBlocked === 'function' && cloudStore.isCloudBlocked()) {
+      break;
+    }
+    const ok = await persistShift(rec);
+    if (ok) uploaded += 1;
+    else if (cloudStore && typeof cloudStore.isCloudBlocked === 'function' && cloudStore.isCloudBlocked()) {
+      break;
+    }
   }
-  return unsynced.length;
+  return uploaded;
 }
 
 async function deleteShiftById(id) {
@@ -428,7 +496,7 @@ async function deleteShiftById(id) {
       await cloudStore.remove(id);
     } catch (err) {
       console.error('刪除 Firestore 班次失敗：', err?.code || '', err);
-      showToast(describeCloudError(err, { offline: typeof navigator !== 'undefined' && navigator.onLine === false }), 'error');
+      showCloudError(err);
       throw err;
     }
   }
@@ -483,9 +551,10 @@ async function initCloudStore() {
           // 先掛上即時監聽，避免 getDocs 卡住時永遠收不到另一台裝置的上班狀態
           if (typeof cloudStore.subscribe === 'function') {
             if (unsubCloudData) unsubCloudData();
-            unsubCloudData = cloudStore.subscribe((cloudRecs) => {
-              handleCloudSnapshot(cloudRecs);
-            });
+            unsubCloudData = cloudStore.subscribe(
+              (cloudRecs) => handleCloudSnapshot(cloudRecs),
+              (err) => showCloudError(err)
+            );
           }
           try {
             const cloud = typeof cloudStore.waitForFirstSnapshot === 'function'
@@ -494,7 +563,7 @@ async function initCloudStore() {
             applyMergedRecords(mergeCloudAndLocal(cloud, records));
           } catch (err) {
             console.error('載入雲端打卡失敗：', err);
-            showToast(describeCloudError(err, { offline: typeof navigator !== 'undefined' && navigator.onLine === false }), 'error');
+            showCloudError(err);
           }
         }
       });
@@ -511,14 +580,15 @@ async function initCloudStore() {
 function ensureCloudSubscription() {
   if (!cloudStore || typeof cloudStore.subscribe !== 'function') return;
   if (unsubCloudData) return;
-  unsubCloudData = cloudStore.subscribe((cloudRecs) => {
-    handleCloudSnapshot(cloudRecs);
-  });
+  unsubCloudData = cloudStore.subscribe(
+    (cloudRecs) => handleCloudSnapshot(cloudRecs),
+    (err) => showCloudError(err)
+  );
 }
 
 async function syncWithCloud() {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    showToast(describeCloudError(null, { offline: true }), 'error');
+    showCloudError(null, { offline: true });
     return;
   }
   if (!getSavedFirebaseConfig()) {
@@ -538,6 +608,12 @@ async function syncWithCloud() {
   syncBanner.classList.remove('hidden');
   document.getElementById('sync-banner-text').textContent = '正在與 Firestore 同步打卡紀錄...';
   try {
+    if (typeof cloudStore.clearCloudBlock === 'function') {
+      cloudStore.clearCloudBlock();
+    }
+    if (typeof cloudStore.resumeListening === 'function') {
+      cloudStore.resumeListening();
+    }
     ensureCloudSubscription();
     const pull = typeof cloudStore.waitForFirstSnapshot === 'function'
       ? cloudStore.waitForFirstSnapshot(CLOUD_SYNC_TIMEOUT_MS)
@@ -555,7 +631,7 @@ async function syncWithCloud() {
     showToast(uploaded > 0 ? `同步完成！已上傳 ${uploaded} 筆本地紀錄` : '同步完成，雲端資料已是最新', 'success');
   } catch (err) {
     console.error('同步失敗：', err);
-    showToast(describeCloudError(err, { offline: typeof navigator !== 'undefined' && navigator.onLine === false }), 'error');
+    showCloudError(err);
   } finally {
     syncBanner.classList.add('hidden');
   }
@@ -1009,7 +1085,7 @@ async function fetchCloudRecords(silent = false) {
   } catch (error) {
     console.error('Failed to fetch from Firestore:', error);
     if (!silent) {
-      showToast(describeCloudError(error, { offline: typeof navigator !== 'undefined' && navigator.onLine === false }), 'error');
+      showCloudError(error);
     }
   } finally {
     if (!silent) {

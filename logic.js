@@ -513,3 +513,70 @@ export function formatImportPreviewMessage(preview) {
     '確認後才會寫入；Google 試算表會保留作為歸檔，不會被刪除。',
   ].join('\n');
 }
+
+/** 雲端同步預設逾時（毫秒） */
+export const CLOUD_SYNC_TIMEOUT_MS = 15000;
+
+/**
+ * 為 Promise 加上逾時；逾時時拋出帶 code `worktik/timeout` 的 Error。
+ * @template T
+ * @param {Promise<T>} promise
+ * @param {number} [ms]
+ * @param {string} [message]
+ * @returns {Promise<T>}
+ */
+export function withTimeout(promise, ms = CLOUD_SYNC_TIMEOUT_MS, message = '同步逾時，請檢查網路後再試') {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      const err = new Error(message);
+      err.code = 'worktik/timeout';
+      reject(err);
+    }, ms);
+    Promise.resolve(promise).then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+/**
+ * 將 Firebase／網路錯誤轉成使用者看得懂的正體中文說明。
+ * @param {any} err
+ * @param {{ offline?: boolean }} [opts]
+ * @returns {string}
+ */
+export function describeCloudError(err, opts = {}) {
+  if (opts.offline) {
+    return '目前沒有網路，請連線後再同步';
+  }
+  const code = String(err?.code || '');
+  const message = String(err?.message || '');
+  const haystack = `${code} ${message}`.toLowerCase();
+
+  if (code === 'worktik/timeout' || haystack.includes('timeout') || haystack.includes('逾時')) {
+    return message && message.includes('逾時') ? message : '同步逾時（15 秒內沒有收到雲端回應），請檢查網路後再試';
+  }
+  if (haystack.includes('unauthorized-domain')) {
+    return '此網域尚未在 Firebase 授權。請到主控台把 a50206123.github.io（以及本機測試用的 localhost）加入授權網域，再到設定頁重新登入';
+  }
+  if (haystack.includes('permission-denied') || haystack.includes('missing or insufficient permissions')) {
+    return '沒有權限讀寫雲端資料。請確認已用 Google 登入，且 Firestore 安全規則已發布';
+  }
+  if (haystack.includes('unauthenticated') || haystack.includes('auth/user-token-expired') || haystack.includes('auth/invalid-user-token')) {
+    return '尚未登入或登入已過期，請到設定頁用 Google 重新登入';
+  }
+  if (haystack.includes('network-request-failed') || haystack.includes('unavailable') || haystack.includes('failed to get document because the client is offline')) {
+    return '目前無法連上雲端，請檢查網路後再試';
+  }
+  if (haystack.includes('請先登入')) {
+    return '尚未登入 Google 帳號，請到設定頁登入後再同步';
+  }
+  return message ? `同步失敗：${message}` : '同步失敗，請稍後再試';
+}
+

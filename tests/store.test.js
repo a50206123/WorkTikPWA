@@ -6,6 +6,7 @@ import {
   previewSheetImport,
 } from '../logic.js';
 import { MemoryCloudStore, pullAndMerge } from '../store.js';
+import { withTimeout } from '../logic.js';
 
 function shift(partial) {
   return {
@@ -93,5 +94,26 @@ describe('MemoryCloudStore 刪除與匯入流程', () => {
     const store = new MemoryCloudStore({ signedIn: false });
     await assert.rejects(() => store.upsert(shift({ id: 'shift_x' })), /請先登入/);
     await assert.rejects(() => store.remove('shift_x'), /請先登入/);
+  });
+});
+
+describe('同步逾時', () => {
+  it('loadAll 永不結束時，withTimeout 會在時限內失敗', async () => {
+    const store = new MemoryCloudStore({ hangMs: 1 });
+    const started = Date.now();
+    await assert.rejects(
+      () => withTimeout(store.loadAll(), 30, '同步逾時（15 秒內沒有收到雲端回應）'),
+      /逾時/
+    );
+    assert.ok(Date.now() - started < 1000);
+  });
+
+  it('waitForFirstSnapshot 在正常情況下可讀回進行中班次', async () => {
+    const openShift = shift({ id: 'shift_active_other', clockOut: null });
+    const store = new MemoryCloudStore({ initial: [openShift] });
+    const cloud = await store.waitForFirstSnapshot(100);
+    assert.equal(cloud.length, 1);
+    assert.equal(cloud[0].id, 'shift_active_other');
+    assert.equal(cloud[0].clockOut, null);
   });
 });

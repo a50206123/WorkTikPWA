@@ -13,6 +13,8 @@ import {
   recordMergeKey,
   sanitizeRecords,
   stableShiftId,
+  describeCloudError,
+  withTimeout,
 } from '../logic.js';
 
 function shift(partial) {
@@ -195,5 +197,37 @@ describe('parseFirebaseConfig', () => {
     );
     assert.throws(() => parseFirebaseConfig(''), /請貼上/);
     assert.throws(() => parseFirebaseConfig('not a config'), /無法解析/);
+  });
+});
+
+describe('withTimeout', () => {
+  it('在時限內完成時回傳原值', async () => {
+    const value = await withTimeout(Promise.resolve(42), 100);
+    assert.equal(value, 42);
+  });
+
+  it('逾時時拋出 worktik/timeout', async () => {
+    await assert.rejects(
+      () => withTimeout(new Promise(() => {}), 20, '同步逾時（15 秒內沒有收到雲端回應）'),
+      (err) => {
+        assert.equal(err.code, 'worktik/timeout');
+        assert.match(err.message, /逾時/);
+        return true;
+      }
+    );
+  });
+});
+
+describe('describeCloudError', () => {
+  it('離線時提示檢查網路', () => {
+    assert.match(describeCloudError(null, { offline: true }), /沒有網路/);
+  });
+
+  it('未登入、網域未授權、權限被拒、逾時都有明確說明', () => {
+    assert.match(describeCloudError({ code: 'auth/unauthorized-domain' }), /授權網域/);
+    assert.match(describeCloudError({ code: 'permission-denied' }), /沒有權限/);
+    assert.match(describeCloudError({ code: 'unauthenticated' }), /登入/);
+    assert.match(describeCloudError({ code: 'worktik/timeout', message: '同步逾時（15 秒內沒有收到雲端回應）' }), /逾時/);
+    assert.match(describeCloudError(new Error('請先登入 Google 帳號')), /設定頁登入/);
   });
 });

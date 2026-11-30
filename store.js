@@ -5,11 +5,13 @@
  */
 
 import {
+  CLOUD_SYNC_TIMEOUT_MS,
   assignStableIds,
   mergeCloudAndLocal,
   normalizeShift,
   sanitizeRecords,
   toFirestoreShift,
+  withTimeout,
 } from './logic.js';
 
 export const RECORDS_KEY = 'worktik_records';
@@ -32,6 +34,17 @@ const POPUP_FALLBACK_CODES = new Set([
   'web-storage-unsupported',
   'cancelled-popup-request',
 ]);
+
+/**
+ * 偵測 iOS / iPadOS（含桌面模式的 iPad），避免多分頁 IndexedDB 鎖住同步。
+ * @returns {boolean}
+ */
+export function detectIOS() {
+  if (typeof navigator === 'undefined') return false;
+  const ua = navigator.userAgent || '';
+  if (/iP(hone|ad|od)/i.test(ua)) return true;
+  return navigator.platform === 'MacIntel' && Number(navigator.maxTouchPoints || 0) > 1;
+}
 
 /**
  * 取得可用的 localStorage（Node 測試環境回傳 null）。
@@ -138,8 +151,10 @@ export class MemoryCloudStore {
       this._docs.set(n.id, n);
     });
     this._authSubscribers = new Set();
+    this._dataSubscribers = new Set();
     this.writes = [];
     this.deletes = [];
+    this.hangMs = opts.hangMs || 0;
   }
 
   isSignedIn() {
@@ -170,7 +185,20 @@ export class MemoryCloudStore {
 
   async loadAll() {
     this._requireUid();
+    if (this.hangMs) {
+      await new Promise(() => {});
+    }
     return Array.from(this._docs.values()).map((r) => normalizeShift(r, { fromCloud: true }));
+  }
+
+  async waitForFirstSnapshot(timeoutMs = CLOUD_SYNC_TIMEOUT_MS) {
+    return withTimeout(this.loadAll(), timeoutMs, '同步逾時（15 秒內沒有收到雲端回應）');
+  }
+
+  subscribe(cb) {
+    this._dataSubscribers.add(cb);
+    cb(Array.from(this._docs.values()).map((r) => normalizeShift(r, { fromCloud: true })));
+    return () => this._dataSubscribers.delete(cb);
   }
 
   async upsert(rec) {
@@ -214,6 +242,8 @@ export class FirestoreStore {
     this._dataSubscribers = new Set();
     this._authSubscribers = new Set();
     this._unsubShifts = null;
+    this._hasSnap = false;
+    this._snapWaiters = [];
     this._unsubAuth = authMod.onAuthStateChanged(auth, (user) => {
       this.user = user || null;
       if (this.user) {
@@ -254,17 +284,19 @@ export class FirestoreStore {
 
     let db;
     try {
+      const isIOS = detectIOS();
+      const tabManager = isIOS && typeof firestoreMod.persistentSingleTabManager === 'function'
+        ? firestoreMod.persistentSingleTabManager({ forceOwnership: true })
+        : firestoreMod.persistentMultipleTabManager();
       db = firestoreMod.initializeFirestore(app, {
-        localCache: firestoreMod.persistentLocalCache({
-          tabManager: firestoreMod.persistentMultipleTabManager(),
-        }),
+        localCache: firestoreMod.persistentLocalCache({ tabManager }),
       });
     } catch {
       db = firestoreMod.getFirestore(app);
     }
 
     try {
-      await authMod.getRedirectResult(auth);
+      await withTimeout(authMod.getRedirectResult(auth), CLOUD_SYNC_TIMEOUT_MS, '登入狀態確認逾時，請重新整理後再試');
     } catch (err) {
       console.warn('處理 Google 重新導向登入結果時發生錯誤：', err);
     }
@@ -305,8 +337,17 @@ export class FirestoreStore {
     }
   }
 
+  _resolveSnapWaiters(error) {
+    const waiters = this._snapWaiters.splice(0);
+    waiters.forEach(({ resolve, reject }) => {
+      if (error) reject(error);
+      else resolve(this._shifts.map((r) => normalizeShift(r, { fromCloud: true })));
+    });
+  }
+
   _attachSnapshots(uid) {
     this._detachSnapshots();
+    this._hasSnap = false;
     const { onSnapshot } = this._firestoreMod;
     this._unsubShifts = onSnapshot(
       this._shiftsCollection(uid),
@@ -314,10 +355,13 @@ export class FirestoreStore {
         this._shifts = snap.docs.map((docSnap) =>
           normalizeShift({ id: docSnap.id, ...docSnap.data() }, { fromCloud: true })
         );
+        this._hasSnap = true;
         this._notifyData();
+        this._resolveSnapWaiters();
       },
       (err) => {
         console.error('監聽打卡紀錄失敗：', err);
+        this._resolveSnapWaiters(err);
       }
     );
   }
@@ -327,6 +371,23 @@ export class FirestoreStore {
       this._unsubShifts();
       this._unsubShifts = null;
     }
+    this._hasSnap = false;
+  }
+
+  /**
+   * 等待 onSnapshot 第一次從快取或伺服器回傳（含空集合）。
+   * @param {number} [timeoutMs]
+   * @returns {Promise<Array<object>>}
+   */
+  async waitForFirstSnapshot(timeoutMs = CLOUD_SYNC_TIMEOUT_MS) {
+    this._requireUid();
+    if (this._hasSnap) {
+      return this._shifts.map((r) => normalizeShift(r, { fromCloud: true }));
+    }
+    const pending = new Promise((resolve, reject) => {
+      this._snapWaiters.push({ resolve, reject });
+    });
+    return withTimeout(pending, timeoutMs, '同步逾時（15 秒內沒有收到雲端回應）');
   }
 
   onAuth(cb) {
@@ -360,21 +421,42 @@ export class FirestoreStore {
     await this._authMod.signOut(this._auth);
   }
 
-  async loadAll() {
+  async loadAll(timeoutMs = CLOUD_SYNC_TIMEOUT_MS) {
     const uid = this._requireUid();
-    const { getDocs } = this._firestoreMod;
-    const snap = await getDocs(this._shiftsCollection(uid));
-    this._shifts = snap.docs.map((docSnap) =>
-      normalizeShift({ id: docSnap.id, ...docSnap.data() }, { fromCloud: true })
-    );
-    return this._shifts.map((r) => normalizeShift(r, { fromCloud: true }));
+    const { getDocsFromServer, getDocsFromCache, getDocs } = this._firestoreMod;
+    const col = this._shiftsCollection(uid);
+    const mapSnap = (snap) =>
+      snap.docs.map((docSnap) => normalizeShift({ id: docSnap.id, ...docSnap.data() }, { fromCloud: true }));
+
+    try {
+      const getter = typeof getDocsFromServer === 'function' ? getDocsFromServer : getDocs;
+      const snap = await withTimeout(getter(col), timeoutMs, '同步逾時（15 秒內沒有收到雲端回應）');
+      this._shifts = mapSnap(snap);
+      this._hasSnap = true;
+      return this._shifts.map((r) => normalizeShift(r, { fromCloud: true }));
+    } catch (err) {
+      try {
+        if (typeof getDocsFromCache === 'function') {
+          const cached = await getDocsFromCache(col);
+          this._shifts = mapSnap(cached);
+          this._hasSnap = true;
+          return this._shifts.map((r) => normalizeShift(r, { fromCloud: true }));
+        }
+      } catch {
+        // 快取也沒有時，若已有 snapshot 資料則沿用
+      }
+      if (this._hasSnap || this._shifts.length) {
+        return this._shifts.map((r) => normalizeShift(r, { fromCloud: true }));
+      }
+      throw err;
+    }
   }
 
   async upsert(rec) {
     const uid = this._requireUid();
     const { setDoc } = this._firestoreMod;
     const payload = toFirestoreShift(rec);
-    await setDoc(this._shiftDoc(uid, payload.id), payload);
+    await withTimeout(setDoc(this._shiftDoc(uid, payload.id), payload), CLOUD_SYNC_TIMEOUT_MS, '寫入雲端逾時，請檢查網路後再試');
     const n = normalizeShift(payload, { fromCloud: true });
     const idx = this._shifts.findIndex((r) => r.id === n.id);
     if (idx >= 0) this._shifts[idx] = n;
@@ -385,7 +467,7 @@ export class FirestoreStore {
   async remove(id) {
     const uid = this._requireUid();
     const { deleteDoc } = this._firestoreMod;
-    await deleteDoc(this._shiftDoc(uid, id));
+    await withTimeout(deleteDoc(this._shiftDoc(uid, id)), CLOUD_SYNC_TIMEOUT_MS, '刪除雲端資料逾時，請檢查網路後再試');
     this._shifts = this._shifts.filter((r) => r.id !== id);
   }
 
@@ -403,7 +485,7 @@ export class FirestoreStore {
         batch.set(doc(this._db, 'users', uid, SHIFTS_COLLECTION, payload.id), payload);
         saved.push(normalizeShift(payload, { fromCloud: true }));
       });
-      await batch.commit();
+      await withTimeout(batch.commit(), CLOUD_SYNC_TIMEOUT_MS, '匯入雲端逾時，請檢查網路後再試');
     }
 
     saved.forEach((n) => {

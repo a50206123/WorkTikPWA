@@ -27,7 +27,7 @@ WorkTik 是一款基於 Progressive Web App (PWA) 的手機優先上下班打卡
 - `logic.js` — 純邏輯（穩定 id、合併、匯入預覽、解析 firebaseConfig），供測試使用
 - `store.js` — 本地快取與 Firestore 資料層（含測試用 MemoryCloudStore）
 - `firestore.rules` — 僅允許本人讀寫自己的班次
-- `manifest.json` / `sw.js` — PWA 設定與靜態快取（目前快取名 `worktik-pwa-cache-v1.1.0`）
+- `manifest.json` / `sw.js` — PWA 設定與靜態快取（目前快取名 `worktik-pwa-cache-v1.1.1`）
 - `icons/` — PWA 圖示
 - `tests/` — `node --test` 單元測試
 
@@ -104,6 +104,12 @@ users/{uid}/worktikShifts/{id}
 
 ---
 
+## 跨裝置同步注意事項
+
+每一台裝置（電腦瀏覽器、iPhone 主畫面 PWA）都要在「雲端設定」貼上同一份 Firebase 設定並完成 Google 登入，才能看到彼此的上班中狀態。登入後 App 會以 Firestore `onSnapshot` 即時同步；按「同步」若超過 15 秒仍無回應，會顯示明確錯誤（未登入、離線、網域未授權或權限被拒）並解除「同步中」狀態。
+
+更新後若 iPhone 仍顯示舊版，請關閉 PWA 再重新打開，或到主畫面刪除圖示後重新「加入主畫面」。
+
 ## 本機啟動與測試
 
 ```bash
@@ -116,7 +122,7 @@ npm test
 
 瀏覽器開啟 `http://localhost:8080`。本機測試 Firebase 時，授權網域需包含 `localhost`。
 
-每次修改前端檔案，請把 `sw.js` 的 `CACHE_NAME`（目前為 `worktik-pwa-cache-v1.1.0`）版本號加一，並同步更新首頁版本號，否則手機上的 PWA 可能一直讀到舊快取。新增的前端 JS 也要加入 `ASSETS` 清單。
+每次修改前端檔案，請把 `sw.js` 的 `CACHE_NAME`（目前為 `worktik-pwa-cache-v1.1.1`）版本號加一，並同步更新首頁版本號，否則手機上的 PWA 可能一直讀到舊快取。新增的前端 JS 也要加入 `ASSETS` 清單。
 
 ---
 
@@ -129,5 +135,6 @@ npm test
 
 ## 版本紀錄
 
+- v1.1.1（快取 `worktik-pwa-cache-v1.1.1`）：修正 iPhone 同步一直停在「同步中」；同步改為 15 秒逾時並顯示明確錯誤；登入後立即用 onSnapshot 同步另一台裝置的上班中狀態。
 - v1.1.0（快取 `worktik-pwa-cache-v1.1.0`）：雲端改為 Firestore + Google 登入；下班彈窗可作廢進行中班次；歷史刪除改為連雲端刪除；支援從 Google 試算表預覽後一次性匯入。
 - v1.0.6：今日累計工時與上班時間顯示。

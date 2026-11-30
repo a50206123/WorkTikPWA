@@ -1,11 +1,14 @@
 import {
+  CLOUD_SYNC_TIMEOUT_MS,
   assignStableIds,
   deleteRecordById,
+  describeCloudError,
   formatImportPreviewMessage,
   parseFirebaseConfig,
   previewSheetImport,
   mergeCloudAndLocal,
   sanitizeRecords,
+  withTimeout,
 } from './logic.js';
 import {
   FirestoreStore,
@@ -477,18 +480,21 @@ async function initCloudStore() {
       cloudStore.onAuth(async (user) => {
         refreshAuthUi();
         if (user) {
+          // 先掛上即時監聽，避免 getDocs 卡住時永遠收不到另一台裝置的上班狀態
+          if (typeof cloudStore.subscribe === 'function') {
+            if (unsubCloudData) unsubCloudData();
+            unsubCloudData = cloudStore.subscribe((cloudRecs) => {
+              handleCloudSnapshot(cloudRecs);
+            });
+          }
           try {
-            const cloud = await cloudStore.loadAll();
+            const cloud = typeof cloudStore.waitForFirstSnapshot === 'function'
+              ? await cloudStore.waitForFirstSnapshot(CLOUD_SYNC_TIMEOUT_MS)
+              : await cloudStore.loadAll(CLOUD_SYNC_TIMEOUT_MS);
             applyMergedRecords(mergeCloudAndLocal(cloud, records));
-            if (typeof cloudStore.subscribe === 'function') {
-              if (unsubCloudData) unsubCloudData();
-              unsubCloudData = cloudStore.subscribe((cloudRecs) => {
-                handleCloudSnapshot(cloudRecs);
-              });
-            }
           } catch (err) {
             console.error('載入雲端打卡失敗：', err);
-            showToast(`載入雲端失敗：${err.message || '請稍後再試'}`, 'error');
+            showToast(describeCloudError(err, { offline: typeof navigator !== 'undefined' && navigator.onLine === false }), 'error');
           }
         }
       });
@@ -502,28 +508,54 @@ async function initCloudStore() {
   return cloudInitPromise;
 }
 
+function ensureCloudSubscription() {
+  if (!cloudStore || typeof cloudStore.subscribe !== 'function') return;
+  if (unsubCloudData) return;
+  unsubCloudData = cloudStore.subscribe((cloudRecs) => {
+    handleCloudSnapshot(cloudRecs);
+  });
+}
+
 async function syncWithCloud() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    showToast(describeCloudError(null, { offline: true }), 'error');
+    return;
+  }
   if (!getSavedFirebaseConfig()) {
     showToast('請先在設定頁貼上 Firebase 設定並登入 Google 帳號', 'info');
     return;
   }
+  if (!cloudStore) {
+    showToast('正在初始化雲端，請稍候再按同步；若持續失敗請到設定頁重新登入', 'info');
+    initCloudStore();
+    return;
+  }
   if (!isCloudReady()) {
-    showToast('請先登入 Google 帳號後再同步', 'info');
+    showToast('尚未登入 Google 帳號，請到設定頁登入後再同步', 'info');
     return;
   }
 
   syncBanner.classList.remove('hidden');
   document.getElementById('sync-banner-text').textContent = '正在與 Firestore 同步打卡紀錄...';
   try {
-    const cloud = await cloudStore.loadAll();
+    ensureCloudSubscription();
+    const pull = typeof cloudStore.waitForFirstSnapshot === 'function'
+      ? cloudStore.waitForFirstSnapshot(CLOUD_SYNC_TIMEOUT_MS)
+      : cloudStore.loadAll(CLOUD_SYNC_TIMEOUT_MS);
+    const cloud = await pull;
     applyMergedRecords(mergeCloudAndLocal(cloud, records));
-    const uploaded = await persistAllUnsynced();
-    const refreshed = await cloudStore.loadAll();
-    applyMergedRecords(mergeCloudAndLocal(refreshed, records));
+    const uploaded = await withTimeout(persistAllUnsynced(), CLOUD_SYNC_TIMEOUT_MS, '上傳本地紀錄逾時，請檢查網路後再試');
+    try {
+      const refreshed = await cloudStore.loadAll(CLOUD_SYNC_TIMEOUT_MS);
+      applyMergedRecords(mergeCloudAndLocal(refreshed, records));
+    } catch (refreshErr) {
+      // 上傳已完成時，改用目前 snapshot，不要讓第二次讀取卡住整段同步
+      console.warn('重新整理雲端資料時發生問題，改用目前已同步的資料：', refreshErr);
+    }
     showToast(uploaded > 0 ? `同步完成！已上傳 ${uploaded} 筆本地紀錄` : '同步完成，雲端資料已是最新', 'success');
   } catch (err) {
     console.error('同步失敗：', err);
-    showToast(`同步失敗：${err.message || '網路或權限異常'}`, 'error');
+    showToast(describeCloudError(err, { offline: typeof navigator !== 'undefined' && navigator.onLine === false }), 'error');
   } finally {
     syncBanner.classList.add('hidden');
   }
@@ -969,7 +1001,7 @@ async function fetchCloudRecords(silent = false) {
     document.getElementById('sync-banner-text').textContent = '正在從 Firestore 下載打卡紀錄...';
   }
   try {
-    const cloud = await cloudStore.loadAll();
+    const cloud = await cloudStore.loadAll(CLOUD_SYNC_TIMEOUT_MS);
     applyMergedRecords(mergeCloudAndLocal(cloud, records));
     if (!silent) {
       showToast('雲端打卡資料已同步完成！', 'success');
@@ -977,7 +1009,7 @@ async function fetchCloudRecords(silent = false) {
   } catch (error) {
     console.error('Failed to fetch from Firestore:', error);
     if (!silent) {
-      showToast('下載雲端紀錄失敗，請確認登入狀態與網路。', 'error');
+      showToast(describeCloudError(error, { offline: typeof navigator !== 'undefined' && navigator.onLine === false }), 'error');
     }
   } finally {
     if (!silent) {

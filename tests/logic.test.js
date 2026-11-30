@@ -1,0 +1,199 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  assignStableIds,
+  deleteRecordById,
+  formatImportPreviewMessage,
+  isStableShiftId,
+  mergeCloudAndLocal,
+  mergeForSheetImport,
+  parseFirebaseConfig,
+  preferCompleteShift,
+  previewSheetImport,
+  recordMergeKey,
+  sanitizeRecords,
+  stableShiftId,
+} from '../logic.js';
+
+function shift(partial) {
+  return {
+    id: partial.id,
+    date: partial.date || '2026-11-30',
+    clockIn: partial.clockIn || { time: '09:00:00', timestamp: 1000, coords: null },
+    clockOut: partial.clockOut === undefined ? null : partial.clockOut,
+    synced: !!partial.synced,
+  };
+}
+
+describe('sanitizeRecords', () => {
+  it('下班時間戳早於或等於上班時加一天', () => {
+    const recs = [
+      shift({
+        clockIn: { time: '22:00:00', timestamp: 1_000 },
+        clockOut: { time: '02:00:00', timestamp: 900, restMinutes: 0, workDescription: '跨日', unfinishedTasks: '' },
+      }),
+    ];
+    sanitizeRecords(recs);
+    assert.equal(recs[0].clockOut.timestamp, 900 + 86400000);
+  });
+});
+
+describe('stableShiftId', () => {
+  it('已有合法 id 時沿用', () => {
+    assert.equal(stableShiftId({ id: 'shift_123456', date: '2026-11-30' }), 'shift_123456');
+    assert.equal(isStableShiftId('shift_bf_in_99'), true);
+  });
+
+  it('沒有 id 時以日期與上班時間組成穩定編號', () => {
+    assert.equal(
+      stableShiftId({ date: '2026-11-30', clockIn: { time: '09:05:07' } }),
+      'shift_2026-11-30_090507'
+    );
+  });
+
+  it('會拒絕 undefined 或非法 id 並重新產生', () => {
+    assert.equal(isStableShiftId('undefined'), false);
+    assert.equal(isStableShiftId('shift_undefined'), false);
+    const rec = { id: 'shift_undefined', date: '2026-08-20', clockIn: { time: '08:00:00' } };
+    assert.equal(stableShiftId(rec), 'shift_2026-08-20_080000');
+  });
+
+  it('assignStableIds 會寫回並回報是否變更', () => {
+    const recs = [{ date: '2026-11-01', clockIn: { time: '10:00:00' } }];
+    assert.equal(assignStableIds(recs), true);
+    assert.equal(recs[0].id, 'shift_2026-11-01_100000');
+    assert.equal(assignStableIds(recs), false);
+  });
+});
+
+describe('mergeCloudAndLocal', () => {
+  it('雲端紀錄優先，但本地未同步者覆寫同一鍵', () => {
+    const cloud = [
+      shift({ id: 'shift_cloud', date: '2026-11-30', clockIn: { time: '09:00:00', timestamp: 1 }, synced: true, clockOut: { time: '18:00:00', timestamp: 2, workDescription: '雲端', restMinutes: 0, unfinishedTasks: '' } }),
+    ];
+    const local = [
+      shift({ id: 'shift_local', date: '2026-11-30', clockIn: { time: '09:00:00', timestamp: 1 }, synced: false, clockOut: { time: '18:30:00', timestamp: 3, workDescription: '本地新下班', restMinutes: 0, unfinishedTasks: '' } }),
+      shift({ id: 'shift_only_local', date: '2026-11-29', clockIn: { time: '08:00:00', timestamp: 4 }, synced: true }),
+    ];
+    const merged = mergeCloudAndLocal(cloud, local);
+    const byKey = Object.fromEntries(merged.map((r) => [recordMergeKey(r), r]));
+    assert.equal(byKey['2026-11-30_09:00:00'].clockOut.workDescription, '本地新下班');
+    assert.equal(byKey['2026-11-30_09:00:00'].id, 'shift_cloud');
+    assert.equal(byKey['2026-11-30_09:00:00'].synced, false);
+    assert.equal(byKey['2026-11-29_08:00:00'].id, 'shift_only_local');
+    assert.equal(byKey['2026-11-29_08:00:00'].synced, false);
+  });
+
+  it('空的雲端不會清掉既有本地紀錄', () => {
+    const local = [shift({ id: 'shift_keep', synced: true })];
+    const merged = mergeCloudAndLocal([], local);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].id, 'shift_keep');
+    assert.equal(merged[0].synced, false);
+  });
+});
+
+describe('sheet import preview and merge', () => {
+  it('合併試算表與本地未同步，並保留既有雲端班次', () => {
+    const sheet = [
+      shift({ date: '2026-11-01', clockIn: { time: '09:00:00', timestamp: 10 }, clockOut: { time: '18:00:00', timestamp: 11, workDescription: '表', restMinutes: 60, unfinishedTasks: '' } }),
+    ];
+    const local = [
+      shift({ id: 'shift_open', date: '2026-11-02', clockIn: { time: '08:30:00', timestamp: 20 }, synced: false }),
+    ];
+    const cloud = [
+      shift({ id: 'shift_old', date: '2026-10-31', clockIn: { time: '09:00:00', timestamp: 1 }, synced: true, clockOut: { time: '17:00:00', timestamp: 2, workDescription: '舊雲端', restMinutes: 0, unfinishedTasks: '' } }),
+    ];
+    const preview = previewSheetImport(sheet, local, cloud);
+    assert.equal(preview.sheetCount, 1);
+    assert.equal(preview.localUnsyncedCount, 1);
+    assert.equal(preview.totalCount, 3);
+    assert.equal(preview.newCount, 2);
+    assert.equal(preview.updateCount, 1);
+    assert.match(formatImportPreviewMessage(preview), /共 3 筆/);
+    assert.match(formatImportPreviewMessage(preview), /新增 2 筆/);
+
+    const ids = preview.merged.map((r) => r.id).sort();
+    assert.deepEqual(ids, ['shift_2026-11-01_090000', 'shift_old', 'shift_open']);
+  });
+
+  it('同一鍵時優先保留已下班且描述較完整的資料', () => {
+    const a = shift({ id: 'shift_a', clockOut: null, synced: true });
+    const b = shift({
+      id: 'shift_b',
+      clockOut: { time: '18:00:00', timestamp: 2000, workDescription: '完成', restMinutes: 0, unfinishedTasks: '' },
+    });
+    const chosen = preferCompleteShift(a, b);
+    assert.equal(chosen.clockOut.workDescription, '完成');
+    assert.equal(chosen.id, 'shift_a');
+  });
+
+  it('mergeForSheetImport 讓本地未同步覆寫試算表同一班次', () => {
+    const sheet = [
+      shift({
+        date: '2026-11-30',
+        clockIn: { time: '09:00:00', timestamp: 1 },
+        clockOut: { time: '18:00:00', timestamp: 2, workDescription: '表上的描述', restMinutes: 0, unfinishedTasks: '' },
+      }),
+    ];
+    const local = [
+      shift({
+        id: 'shift_edit',
+        date: '2026-11-30',
+        clockIn: { time: '09:00:00', timestamp: 1 },
+        clockOut: { time: '18:10:00', timestamp: 3, workDescription: '本地尚未同步', restMinutes: 0, unfinishedTasks: '' },
+        synced: false,
+      }),
+    ];
+    const merged = mergeForSheetImport(sheet, local, []);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].clockOut.workDescription, '本地尚未同步');
+    assert.equal(merged[0].id, 'shift_edit');
+  });
+});
+
+describe('deleteRecordById', () => {
+  it('只刪除指定班次且不修改原陣列', () => {
+    const recs = [shift({ id: 'shift_a' }), shift({ id: 'shift_b', date: '2026-11-29', clockIn: { time: '08:00:00', timestamp: 2 } })];
+    const next = deleteRecordById(recs, 'shift_a');
+    assert.deepEqual(next.map((r) => r.id), ['shift_b']);
+    assert.equal(recs.length, 2);
+  });
+});
+
+describe('parseFirebaseConfig', () => {
+  it('解析純 JSON 設定', () => {
+    const json = JSON.stringify({
+      apiKey: 'AIzaSyTestKey',
+      authDomain: 'demo.firebaseapp.com',
+      projectId: 'demo-project',
+      appId: '1:123456:web:abcdef',
+    });
+    const cfg = parseFirebaseConfig(json);
+    assert.equal(cfg.apiKey, 'AIzaSyTestKey');
+    assert.equal(cfg.projectId, 'demo-project');
+  });
+
+  it('解析 Firebase 主控台複製的 JS 片段', () => {
+    const snippet = `
+      const firebaseConfig = {
+        apiKey: "AIzaSyConsoleKey",
+        authDomain: "demo.firebaseapp.com",
+        projectId: "demo-project",
+        appId: "1:123456789:web:abcdef012345",
+      };
+    `;
+    const cfg = parseFirebaseConfig(snippet);
+    assert.equal(cfg.apiKey, 'AIzaSyConsoleKey');
+    assert.equal(cfg.appId, '1:123456789:web:abcdef012345');
+  });
+
+  it('缺少必要欄位或空白內容時丟出正體中文 Error', () => {
+    assert.throws(
+      () => parseFirebaseConfig('const firebaseConfig = { apiKey: "x", projectId: "p" };'),
+      /缺少必要欄位/
+    );
+    assert.throws(() => parseFirebaseConfig(''), /請貼上/);
+    assert.throws(() => parseFirebaseConfig('not a config'), /無法解析/);
+  });
+});

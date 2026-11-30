@@ -1,0 +1,515 @@
+/**
+ * WorkTik PWA 純邏輯模組
+ * 不接觸 DOM、localStorage 或網路，供瀏覽器與 Node 測試共用。
+ */
+
+export const REQUIRED_FIREBASE_KEYS = ['apiKey', 'authDomain', 'projectId', 'appId'];
+
+/**
+ * 跨日時間戳記自我修復：下班時間戳不大於上班時間時加一天。
+ * @param {Array<object>} recs
+ * @returns {Array<object>}
+ */
+export function sanitizeRecords(recs) {
+  if (!Array.isArray(recs)) return [];
+  recs.forEach((r) => {
+    if (r.clockIn && r.clockOut && r.clockIn.timestamp && r.clockOut.timestamp) {
+      if (r.clockOut.timestamp <= r.clockIn.timestamp) {
+        r.clockOut.timestamp += 86400000;
+      }
+    }
+  });
+  return recs;
+}
+
+/**
+ * 合併比對鍵：日期 + 上班時間。
+ * @param {object} rec
+ * @returns {string}
+ */
+export function recordMergeKey(rec) {
+  const date = rec?.date || '';
+  const time = rec?.clockIn?.time || '';
+  return `${date}_${time}`;
+}
+
+/**
+ * 判斷是否為可作為 Firestore 文件 ID 的穩定班次編號。
+ * @param {unknown} id
+ * @returns {boolean}
+ */
+export function isStableShiftId(id) {
+  return (
+    typeof id === 'string' &&
+    /^shift_[A-Za-z0-9._-]+$/.test(id) &&
+    !id.includes('undefined') &&
+    !id.includes('null')
+  );
+}
+
+/**
+ * 產生穩定的班次 ID。已有合法 id 則沿用，否則以日期與上班時間組成。
+ * @param {object} rec
+ * @returns {string}
+ */
+export function stableShiftId(rec) {
+  if (isStableShiftId(rec?.id)) return rec.id;
+  const date = rec?.date || 'unknown';
+  const rawTime = rec?.clockIn?.time;
+  if (rawTime) {
+    return `shift_${date}_${String(rawTime).replace(/:/g, '')}`;
+  }
+  if (rec?.clockIn?.timestamp) {
+    return `shift_${date}_${rec.clockIn.timestamp}`;
+  }
+  return `shift_${date}_notime`;
+}
+
+/**
+ * 正規化一筆班次，補上穩定 id，並可標記為已在雲端。
+ * @param {object} rec
+ * @param {{ fromCloud?: boolean }} [opts]
+ * @returns {object}
+ */
+export function normalizeShift(rec, opts = {}) {
+  const fromCloud = !!opts.fromCloud;
+  const copy = rec && typeof rec === 'object' ? { ...rec } : {};
+  if (copy.clockIn && typeof copy.clockIn === 'object') {
+    copy.clockIn = { ...copy.clockIn };
+  }
+  if (copy.clockOut && typeof copy.clockOut === 'object') {
+    copy.clockOut = { ...copy.clockOut };
+  }
+  copy.id = stableShiftId(copy);
+  copy.date = copy.date || '';
+  copy.clockIn = copy.clockIn || null;
+  copy.clockOut = copy.clockOut || null;
+  copy.synced = fromCloud ? true : !!copy.synced;
+  return copy;
+}
+
+/**
+ * 為陣列中每一筆補上穩定 id。若有變更則回傳 true。
+ * @param {Array<object>} recs
+ * @returns {boolean}
+ */
+export function assignStableIds(recs) {
+  if (!Array.isArray(recs)) return false;
+  let changed = false;
+  recs.forEach((r) => {
+    const id = stableShiftId(r);
+    if (r.id !== id) {
+      r.id = id;
+      changed = true;
+    }
+  });
+  return changed;
+}
+
+/**
+ * 選擇較完整的班次：已下班者優先；其次工作描述較完整者。
+ * 保留既有雲端／本地的穩定 id。
+ * @param {object} a
+ * @param {object} b
+ * @returns {object}
+ */
+export function preferCompleteShift(a, b) {
+  const aOut = !!(a?.clockOut && a.clockOut.time);
+  const bOut = !!(b?.clockOut && b.clockOut.time);
+  const preferId = isStableShiftId(a?.id) ? a.id : b?.id;
+  let chosen;
+  if (bOut && !aOut) chosen = b;
+  else if (aOut && !bOut) chosen = a;
+  else {
+    const aDesc = a?.clockOut?.workDescription ? String(a.clockOut.workDescription).trim() : '';
+    const bDesc = b?.clockOut?.workDescription ? String(b.clockOut.workDescription).trim() : '';
+    if (bDesc && !aDesc) chosen = b;
+    else chosen = a;
+  }
+  const result = { ...chosen };
+  if (preferId) result.id = preferId;
+  return result;
+}
+
+/**
+ * 合併雲端與本地班次。
+ * 雲端先入；僅存在於本地者保留並標為未同步；本地未同步者覆寫同一鍵。
+ * @param {Array<object>} cloudRecords
+ * @param {Array<object>} localRecords
+ * @returns {Array<object>}
+ */
+export function mergeCloudAndLocal(cloudRecords, localRecords) {
+  const cloud = sanitizeRecords(Array.isArray(cloudRecords) ? cloudRecords.map((r) => ({ ...r })) : []);
+  const local = sanitizeRecords(Array.isArray(localRecords) ? localRecords.map((r) => ({ ...r })) : []);
+  const map = new Map();
+
+  cloud.forEach((r) => {
+    const n = normalizeShift(r, { fromCloud: true });
+    map.set(recordMergeKey(n), n);
+  });
+
+  local.forEach((r) => {
+    const n = normalizeShift(r, { fromCloud: false });
+    const key = recordMergeKey(n);
+    if (!map.has(key)) {
+      n.synced = false;
+      map.set(key, n);
+    } else if (!r.synced) {
+      n.synced = false;
+      const existing = map.get(key);
+      if (isStableShiftId(existing.id)) n.id = existing.id;
+      map.set(key, n);
+    } else {
+      const existing = map.get(key);
+      if (!isStableShiftId(existing.id) && isStableShiftId(n.id)) {
+        existing.id = n.id;
+      }
+    }
+  });
+
+  return Array.from(map.values());
+}
+
+/**
+ * 從 Google 試算表匯入前的合併：保留既有雲端資料，再併入試算表與全部本地紀錄。
+ * 本地未同步者覆寫同一鍵。
+ * @param {Array<object>} sheetRecords
+ * @param {Array<object>} localRecords
+ * @param {Array<object>} [cloudRecords]
+ * @returns {Array<object>}
+ */
+export function mergeForSheetImport(sheetRecords, localRecords, cloudRecords = []) {
+  const sheet = sanitizeRecords(Array.isArray(sheetRecords) ? sheetRecords.map((r) => ({ ...r })) : []);
+  const local = sanitizeRecords(Array.isArray(localRecords) ? localRecords.map((r) => ({ ...r })) : []);
+  const cloud = sanitizeRecords(Array.isArray(cloudRecords) ? cloudRecords.map((r) => ({ ...r })) : []);
+  const map = new Map();
+
+  cloud.forEach((r) => {
+    const n = normalizeShift(r, { fromCloud: true });
+    map.set(recordMergeKey(n), n);
+  });
+
+  sheet.forEach((r) => {
+    const n = normalizeShift(r, { fromCloud: false });
+    const key = recordMergeKey(n);
+    const existing = map.get(key);
+    if (!existing) {
+      n.synced = false;
+      map.set(key, n);
+    } else {
+      const chosen = preferCompleteShift(existing, n);
+      if (!existing.synced || !chosen.synced) chosen.synced = false;
+      // 若試算表補上了雲端缺少的下班資料，需再寫回雲端
+      if (chosen !== existing) chosen.synced = false;
+      map.set(key, chosen);
+    }
+  });
+
+  local.forEach((r) => {
+    const n = normalizeShift(r, { fromCloud: false });
+    const key = recordMergeKey(n);
+    const existing = map.get(key);
+    if (!r.synced) {
+      n.synced = false;
+      // 已在雲端的文件沿用雲端 id；否則優先保留本地既有穩定 id
+      if (existing && existing.synced && isStableShiftId(existing.id)) {
+        n.id = existing.id;
+      } else if (!isStableShiftId(n.id) && existing && isStableShiftId(existing.id)) {
+        n.id = existing.id;
+      }
+      map.set(key, n);
+    } else if (!existing) {
+      n.synced = false;
+      map.set(key, n);
+    }
+  });
+
+  return Array.from(map.values());
+}
+
+/**
+ * 匯入前預覽統計。
+ * @param {Array<object>} sheetRecords
+ * @param {Array<object>} localRecords
+ * @param {Array<object>} [cloudRecords]
+ * @returns {{ merged: Array<object>, sheetCount: number, localUnsyncedCount: number, localCount: number, cloudCount: number, totalCount: number, newCount: number, updateCount: number }}
+ */
+export function previewSheetImport(sheetRecords, localRecords, cloudRecords = []) {
+  const merged = mergeForSheetImport(sheetRecords, localRecords, cloudRecords);
+  const cloud = Array.isArray(cloudRecords) ? cloudRecords : [];
+  const cloudKeys = new Set(cloud.map((r) => recordMergeKey(normalizeShift(r, { fromCloud: true }))));
+  const localUnsyncedCount = (Array.isArray(localRecords) ? localRecords : []).filter((r) => !r.synced).length;
+
+  return {
+    merged,
+    sheetCount: Array.isArray(sheetRecords) ? sheetRecords.length : 0,
+    localUnsyncedCount,
+    localCount: Array.isArray(localRecords) ? localRecords.length : 0,
+    cloudCount: cloud.length,
+    totalCount: merged.length,
+    newCount: merged.filter((r) => !cloudKeys.has(recordMergeKey(r))).length,
+    updateCount: merged.filter((r) => cloudKeys.has(recordMergeKey(r))).length,
+  };
+}
+
+/**
+ * 從陣列刪除指定 id 的班次，回傳新陣列（不修改原陣列）。
+ * @param {Array<object>} recs
+ * @param {string} id
+ * @returns {Array<object>}
+ */
+export function deleteRecordById(recs, id) {
+  if (!Array.isArray(recs)) return [];
+  return recs.filter((r) => r && r.id !== id);
+}
+
+/**
+ * 組出要寫入 Firestore 的文件內容（不含 undefined）。
+ * @param {object} rec
+ * @returns {object}
+ */
+export function toFirestoreShift(rec) {
+  const n = normalizeShift(rec, { fromCloud: true });
+  return stripUndefined({
+    id: n.id,
+    date: n.date,
+    clockIn: n.clockIn,
+    clockOut: n.clockOut,
+    updatedAt: new Date().toISOString(),
+  });
+}
+
+/**
+ * 遞迴移除 undefined，避免 Firestore 拒絕寫入。
+ * @param {any} value
+ * @returns {any}
+ */
+export function stripUndefined(value) {
+  if (Array.isArray(value)) {
+    return value.map(stripUndefined);
+  }
+  if (value && typeof value === 'object') {
+    const out = {};
+    Object.keys(value).forEach((key) => {
+      if (value[key] !== undefined) out[key] = stripUndefined(value[key]);
+    });
+    return out;
+  }
+  return value;
+}
+
+/**
+ * 解析 JS 物件字面量（支援未加引號 key、單引號字串、註解與結尾逗號），不使用 eval。
+ * @param {string} src 起始字元為 '{' 的文字片段
+ * @returns {Record<string, any>}
+ */
+function parseObjectLiteral(src) {
+  let pos = 0;
+  const len = src.length;
+
+  function skipIgnored() {
+    while (pos < len) {
+      const ch = src[pos];
+      if (/\s/.test(ch)) {
+        pos++;
+        continue;
+      }
+      if (ch === '/' && src[pos + 1] === '/') {
+        pos += 2;
+        while (pos < len && src[pos] !== '\n') pos++;
+        continue;
+      }
+      if (ch === '/' && src[pos + 1] === '*') {
+        pos += 2;
+        while (pos < len && !(src[pos] === '*' && src[pos + 1] === '/')) pos++;
+        if (pos >= len) {
+          throw new Error('Firebase 設定格式錯誤：註解未正確結束');
+        }
+        pos += 2;
+        continue;
+      }
+      break;
+    }
+  }
+
+  function readString() {
+    const quote = src[pos];
+    pos++;
+    let out = '';
+    while (pos < len) {
+      const ch = src[pos];
+      if (ch === '\\') {
+        pos++;
+        if (pos >= len) {
+          throw new Error('Firebase 設定格式錯誤：字串跳脫未完成');
+        }
+        const esc = src[pos];
+        if (esc === 'n') out += '\n';
+        else if (esc === 'r') out += '\r';
+        else if (esc === 't') out += '\t';
+        else if (esc === 'u') {
+          const hex = src.slice(pos + 1, pos + 5);
+          if (!/^[0-9a-fA-F]{4}$/.test(hex)) {
+            throw new Error('Firebase 設定格式錯誤：無效的 Unicode 跳脫序列');
+          }
+          out += String.fromCharCode(parseInt(hex, 16));
+          pos += 4;
+        } else {
+          out += esc;
+        }
+        pos++;
+        continue;
+      }
+      if (ch === quote) {
+        pos++;
+        return out;
+      }
+      out += ch;
+      pos++;
+    }
+    throw new Error('Firebase 設定格式錯誤：字串引號未閉合');
+  }
+
+  function readIdentifier() {
+    const start = pos;
+    while (pos < len && /[A-Za-z0-9_$-]/.test(src[pos])) {
+      pos++;
+    }
+    if (pos === start) {
+      throw new Error('Firebase 設定格式錯誤：無法解析欄位名稱');
+    }
+    return src.slice(start, pos);
+  }
+
+  function readValue() {
+    skipIgnored();
+    if (pos >= len) {
+      throw new Error('Firebase 設定格式錯誤：缺少欄位值');
+    }
+    const ch = src[pos];
+    if (ch === '"' || ch === "'") {
+      return readString();
+    }
+    if (ch === '{') {
+      return readObject();
+    }
+    const start = pos;
+    while (pos < len && !/[\s,}\]]/.test(src[pos])) {
+      pos++;
+    }
+    const token = src.slice(start, pos);
+    if (token === 'true') return true;
+    if (token === 'false') return false;
+    if (token === 'null') return null;
+    if (/^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(token)) {
+      return Number(token);
+    }
+    throw new Error(`Firebase 設定格式錯誤：無法解析的值「${token}」`);
+  }
+
+  function readObject() {
+    skipIgnored();
+    if (src[pos] !== '{') {
+      throw new Error('Firebase 設定格式錯誤：找不到設定物件的左大括號');
+    }
+    pos++;
+    const obj = {};
+
+    while (pos < len) {
+      skipIgnored();
+      if (src[pos] === '}') {
+        pos++;
+        return obj;
+      }
+
+      const ch = src[pos];
+      const key = ch === '"' || ch === "'" ? readString() : readIdentifier();
+
+      skipIgnored();
+      if (src[pos] !== ':') {
+        throw new Error(`Firebase 設定格式錯誤：欄位「${key}」後方缺少冒號`);
+      }
+      pos++;
+
+      const val = readValue();
+      obj[key] = val;
+
+      skipIgnored();
+      if (src[pos] === ',') {
+        pos++;
+        continue;
+      }
+      if (src[pos] === '}') {
+        pos++;
+        return obj;
+      }
+      throw new Error('Firebase 設定格式錯誤：欄位之間缺少逗號或結束大括號');
+    }
+
+    throw new Error('Firebase 設定格式錯誤：設定物件的大括號未閉合');
+  }
+
+  return readObject();
+}
+
+/**
+ * 解析 Firebase 設定文字：接受純 JSON 或主控台複製的 firebaseConfig 片段。
+ * @param {string} text
+ * @returns {Record<string, any>}
+ */
+export function parseFirebaseConfig(text) {
+  if (typeof text !== 'string' || text.trim() === '') {
+    throw new Error('請貼上 Firebase 設定內容');
+  }
+
+  const trimmed = text.trim();
+  let config = null;
+
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      config = parsed;
+    }
+  } catch {
+    // 非純 JSON 時改用寬鬆物件字面量解析器
+  }
+
+  if (!config) {
+    let startIdx = -1;
+    const assignMatch = /firebaseConfig\s*=\s*\{/.exec(trimmed) || /=\s*\{/.exec(trimmed);
+    if (assignMatch) {
+      startIdx = assignMatch.index + assignMatch[0].lastIndexOf('{');
+    } else {
+      startIdx = trimmed.indexOf('{');
+    }
+
+    if (startIdx === -1) {
+      throw new Error('無法解析 Firebase 設定：找不到設定物件內容');
+    }
+
+    config = parseObjectLiteral(trimmed.slice(startIdx));
+  }
+
+  const missing = REQUIRED_FIREBASE_KEYS.filter(
+    (key) => typeof config[key] !== 'string' || config[key].trim() === ''
+  );
+  if (missing.length > 0) {
+    throw new Error(`Firebase 設定缺少必要欄位：${missing.join('、')}`);
+  }
+
+  return config;
+}
+
+/**
+ * 組出匯入確認對話框使用的正體中文摘要。
+ * @param {ReturnType<typeof previewSheetImport>} preview
+ * @returns {string}
+ */
+export function formatImportPreviewMessage(preview) {
+  return [
+    `即將寫入 Firestore 共 ${preview.totalCount} 筆班次。`,
+    `其中試算表 ${preview.sheetCount} 筆、本地尚未同步 ${preview.localUnsyncedCount} 筆、本地全部 ${preview.localCount} 筆。`,
+    `相對於目前雲端：新增 ${preview.newCount} 筆、更新 ${preview.updateCount} 筆。`,
+    '確認後才會寫入；Google 試算表會保留作為歸檔，不會被刪除。',
+  ].join('\n');
+}

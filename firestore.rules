@@ -1,0 +1,15 @@
+rules_version = '2';
+
+// Firestore 安全性規則：僅允許已登入使用者讀寫自己的打卡班次
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /users/{uid}/worktikShifts/{shiftId} {
+      allow read, write: if request.auth != null && request.auth.uid == uid;
+    }
+
+    // 其餘所有路徑一律拒絕存取
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

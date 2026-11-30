@@ -1,9 +1,11 @@
-const CACHE_NAME = 'worktik-pwa-cache-v1.0.6';
+const CACHE_NAME = 'worktik-pwa-cache-v1.1.0';
 const ASSETS = [
   './',
   './index.html',
   './style.css',
   './app.js',
+  './logic.js',
+  './store.js',
   './manifest.json',
   './icons/icon-192.png',
   './icons/icon-512.png',

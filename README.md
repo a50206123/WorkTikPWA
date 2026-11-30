@@ -1,197 +1,133 @@
 # WorkTik PWA 打卡系統
 
-WorkTik 是一款基於 Progressive Web App (PWA) 技術開發的現代化、手機優先的上下班打卡系統。支援離線打卡、雙向雲端同步、實時工作計時以及精確的 GPS 定位紀錄。
+WorkTik 是一款基於 Progressive Web App (PWA) 的手機優先上下班打卡系統。支援離線打卡、Firebase Firestore 雲端同步、Google 登入、實時工作計時以及 GPS 定位紀錄。
+
+目前正式站仍由 `master` 分支透過 GitHub Pages 發佈。Firestore 改版位於 `firestore` 功能分支，合併前請先完成 Firebase 專案設定與資料匯入驗證。
 
 ---
 
 ## ✨ 核心特色
 
-1. **📱 手機優先與極致視覺**
-   - 採用奢華的深色 Slate 風格，搭配毛玻璃特效 (Glassmorphism)、漸層霓虹發光元件與細緻的過渡動畫，提供如原生 App 般流暢的操作體驗。
-
-2. **⚡ PWA 離線存取支援**
-   - 透過 Service Worker 快取機制，即使在無網路環境下也能順暢開啟 App 並記錄打卡。
-   - 支援將 App 安裝至手機主畫面（Android/iOS/Desktop），以 Standalone 獨立視窗開啟。
-
-3. **🔁 Google Sheets 雙向雲端同步**
-   - **上傳 (POST)**：一鍵同步本地打卡紀錄至 Google Sheets。支援**原地更新機制**，同一個班次上下班分開同步時會自動合併在試算表的同一列，不會產生重複資料。
-   - **下載 (GET)**：自動從 Google Sheets 拉取歷史打卡紀錄，並與本地尚未同步的資料智能合併，實現**跨裝置歷史紀錄同步共享**。
-
-4. **⏱️ 本次工作動態計時器**
-   - 移除首頁繁雜的經緯度數值，在打卡時間下方顯示「本次工作已歷時」計時卡片。上班打卡後會以秒為單位即時累計 `小時:分鐘`。
-
-5. **🕒 彈性多班制與加班支援**
-   - 移除單日打卡限制。完成今日第一段班次的下班打卡後，「上班打卡」按鈕會再度亮起，無縫支援當天第二段班次或加班時間登記。
-
-6. **📍 雙重即時 GPS 定位**
-   - 在點擊「上班打卡」與點擊彈窗內「確認下班打卡」的**點擊瞬間**，皆會重新請求最精確的 GPS 經緯度，並提供直接連往 Google Maps 的歷史定位網址。
-
-7. **📊 UTF-8 BOM CSV 匯出**
-   - 匯出之 CSV 檔案特別寫入 UTF-8 BOM 檔頭，確保使用 Excel 或 Google 試算表開啟中文時絕無亂碼。自動計算並匯出「工作時長 (分鐘)」。
+1. **手機優先與深色介面**：毛玻璃與漸層風格，可安裝至手機主畫面，以獨立視窗開啟。
+2. **離線打卡**：透過 Service Worker 快取與 Firestore `persistentLocalCache`，無網路時仍可打卡，恢復連線後再同步。
+3. **Firebase Firestore 雲端同步**：資料寫在 `users/{uid}/worktikShifts/{id}`，僅登入者本人可讀寫。firebaseConfig 貼在設定頁、只存在此裝置的 localStorage，repo 裡不放任何金鑰。
+4. **作廢進行中的打卡**：上班中要打下班時，可選擇「刪除、不記錄這筆打卡」。確認後會同時刪除本地與雲端的進行中班次，回到未上班狀態。已完成的其他班次不受影響。
+5. **彈性多班制與加班**：同一天可登記多段班次；也支援補打完整班次或只補打上班。
+6. **GPS 定位**：上班與確認下班當下重新取得座標，歷史紀錄可開啟 Google Maps。
+7. **UTF-8 BOM CSV 匯出**：工作時長已扣除休息分鐘，用 Excel 開啟中文不會亂碼。
+8. **一次性從 Google 試算表匯入**：沿用先前儲存的 Apps Script 網址，預覽筆數並確認後才寫入 Firestore。試算表會保留作為歸檔。
 
 ---
 
 ## 📂 檔案結構
 
-- `index.html` - 主頁面結構（打卡儀表板、歷史明細、雲端串接設定與下班填報彈窗）
-- `style.css` - 核心視覺設計、顏色變數、漸層效果、毛玻璃與響應式排版
-- `app.js` - 地理定位、localStorage 讀寫、雙向雲端同步邏輯、定時器計時與 CSV 匯出
-- `manifest.json` - PWA 配置檔（定義名稱、啟動路徑、獨立視窗模式與圖示）
-- `sw.js` - Service Worker 靜態資源快取核心
-- `icons/` - PWA 專用圖示集（SVG 向量原圖與 192x192, 512x512 PNG 圖示）
+- `index.html` — 主頁面（打卡儀表板、歷史、工時統計、雲端設定、下班／補打卡彈窗）
+- `style.css` — 視覺樣式
+- `app.js` — 介面、GPS、狀態機與雲端操作
+- `logic.js` — 純邏輯（穩定 id、合併、匯入預覽、解析 firebaseConfig），供測試使用
+- `store.js` — 本地快取與 Firestore 資料層（含測試用 MemoryCloudStore）
+- `firestore.rules` — 僅允許本人讀寫自己的班次
+- `manifest.json` / `sw.js` — PWA 設定與靜態快取（目前快取名 `worktik-pwa-cache-v1.1.0`）
+- `icons/` — PWA 圖示
+- `tests/` — `node --test` 單元測試
 
 ---
 
-## 🚀 部署與啟動說明
+## 雲端資料結構
 
-### 1. 本地啟動
-您可以使用任何靜態伺服器來載入此專案。例如使用 Python：
+```
+users/{uid}/worktikShifts/{id}
+  {
+    id, date,                      // id 為穩定編號，例如 shift_1730... 或 shift_2026-11-30_090000
+    clockIn:  { time, timestamp, coords: { latitude, longitude } | null },
+    clockOut: null | { time, timestamp, coords, restMinutes, workDescription, unfinishedTasks },
+    updatedAt
+  }
+```
+
+- 一筆文件就是一個班次。進行中的班次 `clockOut` 為 `null`。
+- 合併與匯入的比對鍵是「日期 + 上班時間」；寫入雲端後一律使用穩定 `id`。
+- 舊版若曾與 Google 試算表同步，本機 `synced` 旗標只代表當時已上傳試算表。登入 Firestore 後，尚未出現在雲端的本地紀錄會再標為未同步，可按「同步」或一併匯入。
+
+---
+
+## Firebase 主控台設定步驟（請自行完成）
+
+請為 WorkTik **新建專用專案**，不要與健身記錄（FitnessLog）或其他專案共用。以下步驟都在 [Firebase 主控台](https://console.firebase.google.com/) 操作：
+
+1. **建立專案**  
+   按「新增專案」，名稱建議 `WorkTik`。方案維持免費的 Spark。可不啟用 Google Analytics。
+
+2. **啟用 Google 登入**  
+   左側「Build」→ Authentication →「開始使用」→「登入方式」啟用 **Google**，並填寫公開的專案支援電子郵件後儲存。
+
+3. **授權網域**  
+   Authentication →「設定」→「授權網域」，加入：
+   - `a50206123.github.io`（GitHub Pages）
+   - `localhost`（本機測試；主控台通常已預設）
+
+4. **建立 Firestore**  
+   Build → Firestore Database →「建立資料庫」。  
+   - 區域請選 **asia-east1**（台灣）  
+   - 以「正式版」模式建立
+
+5. **發布安全規則**  
+   Firestore →「規則」，將本 repo 的 `firestore.rules` 全文貼上並發布。規則只允許已登入使用者讀寫 `users/{自己的 uid}/worktikShifts/{id}`，其餘路徑一律拒絕。
+
+6. **取得網頁設定**  
+   專案設定（齒輪）→「一般」→「您的應用程式」→ 新增 **網頁**應用程式。複製產生的 `firebaseConfig` 物件。  
+   **請不要把設定貼到聊天、issue 或 commit。** 到 WorkTik 的「雲端設定」頁貼上，按「儲存並使用雲端」，再按「用 Google 登入」。
+
+設定值（apiKey、projectId 等）是用來識別專案，不是密碼；真正的保護來自 Google 登入與 `firestore.rules`。換手機或清除網站資料後需要再貼一次設定並登入。
+
+---
+
+## 從舊 Google 試算表匯入
+
+1. 先完成上一節並成功登入。
+2. 設定頁的 Apps Script 網址欄會帶入本機先前儲存的值（`localStorage` 的 `worktik_webhook_url`）。若為空白，請貼上既有的 Web App 網址。
+3. 按「預覽並匯入 Google 試算表」。系統會用 `doGet` 讀取試算表，並與本地尚未同步的紀錄合併。
+4. 先顯示筆數預覽（總筆數、試算表筆數、本地未同步、新增／更新）。確認後才寫入 Firestore。
+5. Google 試算表會保留作為歸檔，不會被刪除或覆寫。匯入核對無誤後，可停止使用 Apps Script，改以「同步」與 Firestore 為準。
+
+---
+
+## 作廢進行中的打卡
+
+在「上班中」狀態按下「下班打卡」，彈窗除了「確認下班打卡」之外，另有「刪除、不記錄這筆打卡」。再確認一次後：
+
+- 刪除目前這筆進行中班次（本地與雲端都刪）
+- 回到尚未上班狀態，計時歸零
+- 今日已完成的其他班次不會被刪除
+
+歷史頁展開後的「刪除此紀錄」同樣會連雲端一起刪除。
+
+---
+
+## 本機啟動與測試
+
 ```bash
-python -m http.server 8080
-```
-啟動後在瀏覽器開啟：`http://localhost:8080`
+# 靜態預覽
+python3 -m http.server 8080
 
-### 2. PWA 安裝
-- **Android / Chrome**：點擊網址列右側的「安裝」圖示，或選單中的「安裝 WorkTik」。
-- **iOS / Safari**：點選分享按鈕，並選取「加入主畫面」。
+# 單元測試（邏輯、匯入預覽、記憶體模擬的刪除／匯入）
+npm test
+```
+
+瀏覽器開啟 `http://localhost:8080`。本機測試 Firebase 時，授權網域需包含 `localhost`。
+
+每次修改前端檔案，請把 `sw.js` 的 `CACHE_NAME`（目前為 `worktik-pwa-cache-v1.1.0`）版本號加一，並同步更新首頁版本號，否則手機上的 PWA 可能一直讀到舊快取。新增的前端 JS 也要加入 `ASSETS` 清單。
 
 ---
 
-## ☁️ Google Sheets 雲端同步串接指南
+## 部署
 
-本系統的一鍵同步是透過 Google Apps Script 將資料直接寫入您的 Google 雲端硬碟中，設定僅需 3 分鐘：
+- 正式站：`https://a50206123.github.io/WorkTikPWA/`，來源為 `master`。
+- 本改版請在 `firestore` 分支開發與驗證，**確認無誤並經 YuChen 同意後再合併 `master`**，才會更新 GitHub Pages。
 
-### 步驟 1：建立試算表
-1. 登入 Google 雲端硬碟，建立一個全新的 **Google 試算表**。
-2. 點擊頂部選單的 **「擴充功能」 -> 「Apps Script」**。
+---
 
-### 步驟 2：貼上指令碼
-將編輯器中原本預設的程式碼全部清空，並貼上下列程式碼：
+## 版本紀錄
 
-```javascript
-function doGet(e) {
-  try {
-    var sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
-    var data = sheet.getDataRange().getDisplayValues();
-    var records = [];
-    
-    if (data.length <= 1) {
-      return ContentService.createTextOutput(JSON.stringify([]))
-        .setMimeType(ContentService.MimeType.JSON);
-    }
-    
-    for (var i = 1; i < data.length; i++) {
-      var row = data[i];
-      if (!row[0]) continue;
-      
-      var record = {
-        date: row[0],
-        clockIn: {
-          time: row[1],
-          coords: (row[2] && row[3]) ? { latitude: Number(row[2]), longitude: Number(row[3]) } : null
-        },
-        clockOut: row[4] ? {
-          time: row[4],
-          coords: (row[5] && row[6]) ? { latitude: Number(row[5]), longitude: Number(row[6]) } : null,
-          workDescription: row[8],
-          unfinishedTasks: row[9]
-        } : null,
-        synced: true
-      };
-      
-      if (record.clockIn && record.clockIn.time) {
-        var inDateTime = new Date(record.date.replace(/-/g, '/') + ' ' + record.clockIn.time);
-        record.clockIn.timestamp = inDateTime.getTime() || Date.now();
-      }
-      if (record.clockOut && record.clockOut.time) {
-        var outDateTime = new Date(record.date.replace(/-/g, '/') + ' ' + record.clockOut.time);
-        record.clockOut.timestamp = outDateTime.getTime() || Date.now();
-      }
-      
-      records.push(record);
-    }
-    
-    return ContentService.createTextOutput(JSON.stringify(records))
-      .setMimeType(ContentService.MimeType.JSON);
-  } catch (error) {
-    return ContentService.createTextOutput(JSON.stringify({ status: "error", message: error.toString() }))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
-}
-
-function doPost(e) {
-  try {
-    var data = JSON.parse(e.postData.contents);
-    var sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
-    var records = Array.isArray(data) ? data : [data];
-    
-    if (sheet.getLastRow() === 0) {
-      sheet.appendRow([
-        "日期", "上班時間", "上班緯度", "上班經度", 
-        "下班時間", "下班緯度", "下班經度", "工作時長(分鐘)",
-        "本日工作描述", "未完成事項", "同步時間"
-      ]);
-    }
-    
-    var sheetData = sheet.getDataRange().getDisplayValues();
-    
-    records.forEach(function(r) {
-      var durationMin = "";
-      if (r.clockIn && r.clockIn.timestamp && r.clockOut && r.clockOut.timestamp) {
-        durationMin = Math.round((r.clockOut.timestamp - r.clockIn.timestamp) / 60000);
-      }
-      
-      var foundRowIndex = -1;
-      for (var i = 1; i < sheetData.length; i++) {
-        if (sheetData[i][0] === r.date && sheetData[i][1] === (r.clockIn ? r.clockIn.time : "")) {
-          foundRowIndex = i + 1;
-          break;
-        }
-      }
-      
-      var rowData = [
-        r.date || "",
-        (r.clockIn && r.clockIn.time) || "",
-        (r.clockIn && r.clockIn.coords && r.clockIn.coords.latitude) || "",
-        (r.clockIn && r.clockIn.coords && r.clockIn.coords.longitude) || "",
-        (r.clockOut && r.clockOut.time) || "",
-        (r.clockOut && r.clockOut.coords && r.clockOut.coords.latitude) || "",
-        (r.clockOut && r.clockOut.coords && r.clockOut.coords.longitude) || "",
-        durationMin,
-        (r.clockOut && r.clockOut.workDescription) || "",
-        (r.clockOut && r.clockOut.unfinishedTasks) || "",
-        new Date()
-      ];
-      
-      if (foundRowIndex > -1) {
-        var range = sheet.getRange(foundRowIndex, 1, 1, rowData.length);
-        range.setValues([rowData]);
-      } else {
-        sheet.appendRow(rowData);
-      }
-    });
-    
-    return ContentService.createTextOutput(JSON.stringify({ status: "success", count: records.length }))
-      .setMimeType(ContentService.MimeType.JSON);
-  } catch (error) {
-    return ContentService.createTextOutput(JSON.stringify({ status: "error", message: error.toString() }))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
-}
-```
-
-### 步驟 3：部署 Web App
-1. 點擊右上角的 **「部署」 -> 「新增部署」**。
-2. 點選左側小齒輪圖示，選取 **「網頁應用程式」 (Web App)**。
-3. 填入專案說明（如 `WorkTik Sync`）。
-4. **將「執行身分」設為：「我 (您的帳號)」**。
-5. **將「誰有權存取」設為：「任何人」 (Anyone)** （此設定非常關鍵，否則 PWA 將因權限不足無法傳輸資料）。
-6. 點擊部署，授權存取，並**複製產生的「網頁應用程式網址」**。
-
-### 步驟 4：套用至 App
-1. 開啟 WorkTik App，點擊下方導覽列切換至 **「雲端設定」**。
-2. 在網址欄位貼上剛才複製的 Google Apps Script 執行網址。
-3. 點擊 **「儲存設定」**。
-4. 切換至「歷史紀錄」，點擊 **「一鍵同步」**，您的打卡紀錄將直接寫入您的 Google 試算表！
-
-> 💡 **注意事項**：若未來有修改 Apps Script 程式碼，請務必點選 **「部署」 -> 「管理部署」 -> 「編輯」**，並在版本選取 **「建立新版本」** 再次部署，否則變更將不會生效！
+- v1.1.0（快取 `worktik-pwa-cache-v1.1.0`）：雲端改為 Firestore + Google 登入；下班彈窗可作廢進行中班次；歷史刪除改為連雲端刪除；支援從 Google 試算表預覽後一次性匯入。
+- v1.0.6：今日累計工時與上班時間顯示。

@@ -7,7 +7,7 @@
   <title>WorkTik PWA 打卡系統</title>
 
   <!-- SEO & PWA Meta Tags -->
-  <meta name="description" content="具備 GPS 定位與 Google Sheets 同步功能的 PWA 上下班打卡系統，輕量、直覺、美觀。">
+  <meta name="description" content="具備 GPS 定位與 Firebase Firestore 雲端同步的 PWA 上下班打卡系統，輕量、直覺、美觀。">
   <meta name="theme-color" content="#0f172a">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -44,7 +44,7 @@
         </svg>
         <div class="title-container">
           <h1>WorkTik</h1>
-          <span class="app-version">v1.0.6</span>
+          <span class="app-version">v1.1.0</span>
         </div>
       </div>
       <div class="status-badges">
@@ -172,7 +172,7 @@
         <!-- Sync Progress State -->
         <div id="sync-banner" class="sync-banner hidden">
           <div class="spinner"></div>
-          <span id="sync-banner-text">正在上傳資料至 Google Sheets...</span>
+          <span id="sync-banner-text">正在與 Firestore 同步打卡紀錄...</span>
         </div>
 
         <!-- Empty State -->
@@ -195,171 +195,54 @@
       <section id="page-settings" class="page-view">
         <div class="section-title">
           <h2>系統設定</h2>
-          <span class="subtitle">設定 Google Sheets 雲端同步</span>
+          <span class="subtitle">設定 Firebase 雲端同步</span>
         </div>
 
         <div class="card settings-card">
           <div class="form-group">
-            <label for="input-webhook-url">Google Apps Script 網頁應用程式網址</label>
-            <input type="url" id="input-webhook-url" placeholder="https://script.google.com/macros/s/.../exec"
-              autocomplete="off">
-            <p class="input-help">請輸入您部署的 Google Apps Script 執行網址。</p>
+            <label for="input-firebase-config">Firebase 設定（JSON 或 firebaseConfig 程式碼片段）</label>
+            <textarea id="input-firebase-config" rows="8" autocomplete="off"
+              placeholder="const firebaseConfig = {&#10;  apiKey: &quot;...&quot;,&#10;  authDomain: &quot;...&quot;,&#10;  projectId: &quot;...&quot;,&#10;  appId: &quot;...&quot;&#10;};"></textarea>
+            <p class="input-help">請到 Firebase 主控台「專案設定 → 您的應用程式 → 網頁」複製設定。設定值只存在此裝置的瀏覽器，不會上傳到 Git 儲存庫。資料安全靠 Google 登入與 firestore.rules。</p>
           </div>
-          <button id="btn-save-settings" class="btn btn-primary btn-block">儲存設定</button>
+          <button type="button" id="btn-save-firebase" class="btn btn-primary btn-block">儲存並使用雲端</button>
+          <p id="auth-status-text" class="auth-status-text">尚未設定 Firebase</p>
+          <div class="settings-btn-row">
+            <button type="button" id="btn-google-signin" class="btn btn-primary" disabled>用 Google 登入</button>
+            <button type="button" id="btn-google-signout" class="btn btn-secondary" disabled>登出</button>
+          </div>
+          <button type="button" id="btn-clear-firebase" class="btn btn-secondary btn-block" style="margin-top: 10px;">清除此裝置的 Firebase 設定</button>
         </div>
 
-        <!-- Step-by-step Setup Guide -->
+        <div class="card settings-card">
+          <div class="form-group">
+            <label for="input-webhook-url">（一次性匯入）Google Apps Script 網頁應用程式網址</label>
+            <input type="url" id="input-webhook-url" placeholder="https://script.google.com/macros/s/.../exec"
+              autocomplete="off">
+            <p class="input-help">沿用先前已儲存的網址，從舊 Google 試算表預覽並匯入 Firestore。試算表會保留作為歸檔，不會被刪除。</p>
+          </div>
+          <button type="button" id="btn-save-settings" class="btn btn-secondary btn-block">儲存匯入網址</button>
+          <button type="button" id="btn-preview-import" class="btn btn-primary btn-block" style="margin-top: 10px;" disabled>預覽並匯入 Google 試算表</button>
+          <pre id="import-preview-box" class="import-preview-box" hidden></pre>
+        </div>
+
         <div class="card guide-card">
           <div class="card-header">
             <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none"
               stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20" />
-              <path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z" />
+              <circle cx="12" cy="12" r="10" />
+              <line x1="12" y1="16" x2="12" y2="12" />
+              <line x1="12" y1="8" x2="12.01" y2="8" />
             </svg>
-            <h3>Google 試算表串接步驟教學</h3>
+            <h3>Firebase 設定摘要</h3>
           </div>
           <ol class="steps-list">
-            <li>建立一個新的 <strong>Google 試算表</strong>。</li>
-            <li>點擊試算表上方選單的 <strong>「擴充功能」 -> 「Apps Script」</strong>。</li>
-            <li>將原本預設的程式碼清空，並貼下方的程式碼：</li>
-            <div class="code-container">
-              <pre><code id="code-snippet">function doGet(e) {
-  try {
-    var sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
-    var data = sheet.getDataRange().getDisplayValues();
-    var records = [];
-    
-    if (data.length <= 1) {
-      return ContentService.createTextOutput(JSON.stringify([]))
-        .setMimeType(ContentService.MimeType.JSON);
-    }
-    
-    for (var i = 1; i < data.length; i++) {
-      var row = data[i];
-      if (!row[0]) continue; // 略過空行
-      
-      var record = {
-        date: row[0],
-        clockIn: {
-          time: row[1],
-          coords: (row[2] && row[3]) ? { latitude: Number(row[2]), longitude: Number(row[3]) } : null
-        },
-        clockOut: row[4] ? {
-          time: row[4],
-          coords: (row[5] && row[6]) ? { latitude: Number(row[5]), longitude: Number(row[6]) } : null,
-          restMinutes: Number(row[7]) || 0, // col 8, index 7
-          workDescription: row[9], // col 10, index 9
-          unfinishedTasks: row[10] // col 11, index 10
-        } : null,
-        synced: true
-      };
-      
-      // 解析時間戳記供前端計算時長 (處理跨日加班情況)
-      if (record.clockIn && record.clockIn.time) {
-        var inDateTime = new Date(record.date.replace(/-/g, '/') + ' ' + record.clockIn.time);
-        record.clockIn.timestamp = inDateTime.getTime() || Date.now();
-      }
-      if (record.clockOut && record.clockOut.time) {
-        var isCrossDay = false;
-        if (record.clockIn && record.clockIn.time) {
-          // 下班時間字串小於上班時間字串代表跨日 (例如 22:00:00 上班，02:00:00 下班)
-          isCrossDay = record.clockOut.time < record.clockIn.time;
-        }
-        var outDateTime = new Date(record.date.replace(/-/g, '/') + ' ' + record.clockOut.time);
-        if (isCrossDay) {
-          outDateTime.setDate(outDateTime.getDate() + 1); // 日期加一天
-        }
-        record.clockOut.timestamp = outDateTime.getTime() || Date.now();
-      }
-      
-      records.push(record);
-    }
-    
-    return ContentService.createTextOutput(JSON.stringify(records))
-      .setMimeType(ContentService.MimeType.JSON);
-  } catch (error) {
-    return ContentService.createTextOutput(JSON.stringify({ status: "error", message: error.toString() }))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
-}
-
-function doPost(e) {
-  try {
-    var data = JSON.parse(e.postData.contents);
-    var sheet = SpreadsheetApp.getActiveSpreadsheet().getActiveSheet();
-    var records = Array.isArray(data) ? data : [data];
-    
-    if (sheet.getLastRow() === 0) {
-      sheet.appendRow([
-        "日期", "上班時間", "上班緯度", "上班經度", 
-        "下班時間", "下班緯度", "下班經度", "休息時間(分鐘)", "工作時長(分鐘)",
-        "本日工作描述", "未完成事項", "同步時間"
-      ]);
-    }
-    
-    var sheetData = sheet.getDataRange().getDisplayValues();
-    
-    records.forEach(function(r) {
-      var durationMin = "";
-      if (r.clockIn && r.clockIn.timestamp && r.clockOut && r.clockOut.timestamp) {
-        var rawDiff = Math.round((r.clockOut.timestamp - r.clockIn.timestamp) / 60000);
-        var restMin = Number(r.clockOut.restMinutes) || 0;
-        durationMin = Math.max(0, rawDiff - restMin); // 扣除休息時間，最低 0
-      }
-      
-      var foundRowIndex = -1;
-      // 搜尋試算表中是否已存在相同日期與上班時間的打卡紀錄
-      for (var i = 1; i < sheetData.length; i++) {
-        if (sheetData[i][0] === r.date && sheetData[i][1] === (r.clockIn ? r.clockIn.time : "")) {
-          foundRowIndex = i + 1; // 陣列索引 0-based 轉試算表列數 1-based (且跳過標題)
-          break;
-        }
-      }
-      
-      var rowData = [
-        r.date || "",
-        (r.clockIn && r.clockIn.time) || "",
-        (r.clockIn && r.clockIn.coords && r.clockIn.coords.latitude) || "",
-        (r.clockIn && r.clockIn.coords && r.clockIn.coords.longitude) || "",
-        (r.clockOut && r.clockOut.time) || "",
-        (r.clockOut && r.clockOut.coords && r.clockOut.coords.latitude) || "",
-        (r.clockOut && r.clockOut.coords && r.clockOut.coords.longitude) || "",
-        (r.clockOut ? (r.clockOut.restMinutes || 0) : 0),
-        durationMin,
-        (r.clockOut && r.clockOut.workDescription) || "",
-        (r.clockOut && r.clockOut.unfinishedTasks) || "",
-        new Date()
-      ];
-      
-      if (foundRowIndex > -1) {
-        // 原地更新舊資料行
-        var range = sheet.getRange(foundRowIndex, 1, 1, rowData.length);
-        range.setValues([rowData]);
-      } else {
-        // 新增一列
-        sheet.appendRow(rowData);
-      }
-    });
-    
-    return ContentService.createTextOutput(JSON.stringify({ status: "success", count: records.length }))
-      .setMimeType(ContentService.MimeType.JSON);
-  } catch (error) {
-    return ContentService.createTextOutput(JSON.stringify({ status: "error", message: error.toString() }))
-      .setMimeType(ContentService.MimeType.JSON);
-  }
-}</code></pre>
-              <button id="btn-copy-code" class="btn btn-secondary btn-xs btn-copy">複製程式碼</button>
-            </div>
-            <li>在 Apps Script 編輯器右上角點擊 <strong>「部署」 -> 「新增部署」</strong>。</li>
-            <li>選取類型為 <strong>「網頁應用程式」 (Web App)</strong>，並進行以下設定：
-              <ul>
-                <li><strong>專案說明</strong>：WorkTik PWA Sync</li>
-                <li><strong>執行身分</strong>：選取「我」 (您的帳號)</li>
-                <li><strong>誰有權存取</strong>：選取<strong>「任何人」 (Anyone)</strong> <span class="warning-text">(必填，否則 PWA
-                    將無法寫入)</span></li>
-              </ul>
-            </li>
-            <li>點擊「部署」，授權存取權限，並<strong>複製產生的「網頁應用程式網址」</strong>貼至上方設定欄位。</li>
+            <li>到 Firebase 主控台<strong>新建專用專案</strong>（建議名稱 WorkTik；不要與健身記錄專案共用）。</li>
+            <li>方案維持免費的 Spark。可不啟用 Google Analytics。</li>
+            <li>Authentication → 開始使用 → 登入方式啟用「Google」。授權網域加入 <code>a50206123.github.io</code>（本機測試另加 <code>localhost</code>）。</li>
+            <li>Firestore Database → 建立資料庫，區域選 <strong>asia-east1</strong>（台灣），以正式版模式建立，並發布 repo 中的 <code>firestore.rules</code>。</li>
+            <li>專案設定 → 一般 → 新增「網頁」應用程式，複製 <code>firebaseConfig</code>，貼到上方欄位後按「儲存並使用雲端」，再「用 Google 登入」。</li>
+            <li>登入後可使用「預覽並匯入 Google 試算表」一次搬遷舊資料。完整步驟見 README。</li>
           </ol>
         </div>
       </section>
@@ -466,6 +349,7 @@ function doPost(e) {
               <button type="button" id="btn-modal-cancel" class="btn btn-secondary">取消</button>
               <button type="submit" id="btn-modal-confirm" class="btn btn-danger">確認下班打卡</button>
             </div>
+            <button type="button" id="btn-void-shift" class="btn btn-secondary btn-block btn-void-shift">刪除、不記錄這筆打卡</button>
           </form>
         </div>
       </div>
@@ -550,7 +434,7 @@ function doPost(e) {
 
   </div>
 
-  <script src="app.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 
 </html>

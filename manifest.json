@@ -1,7 +1,7 @@
 {
   "name": "WorkTik PWA 打卡系統",
   "short_name": "WorkTik",
-  "description": "具備 GPS 定位與 Google Sheets 同步功能的 Progressive Web App (PWA) 上下班打卡系統",
+  "description": "具備 GPS 定位與 Firebase Firestore 雲端同步的 Progressive Web App (PWA) 上下班打卡系統",
   "start_url": "./index.html",
   "display": "standalone",
   "orientation": "portrait",

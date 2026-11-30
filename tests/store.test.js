@@ -1,0 +1,97 @@
+import { describe, it } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  deleteRecordById,
+  mergeCloudAndLocal,
+  previewSheetImport,
+} from '../logic.js';
+import { MemoryCloudStore, pullAndMerge } from '../store.js';
+
+function shift(partial) {
+  return {
+    id: partial.id,
+    date: partial.date || '2026-11-30',
+    clockIn: partial.clockIn || { time: '09:00:00', timestamp: 1000, coords: null },
+    clockOut: partial.clockOut === undefined ? null : partial.clockOut,
+    synced: !!partial.synced,
+  };
+}
+
+describe('MemoryCloudStore 刪除與匯入流程', () => {
+  it('可寫入、載入與真正刪除進行中班次', async () => {
+    const store = new MemoryCloudStore({ signedIn: true, uid: 'user-1' });
+    const openShift = shift({ id: 'shift_active', clockOut: null });
+    await store.upsert(openShift);
+    let all = await store.loadAll();
+    assert.equal(all.length, 1);
+    assert.equal(all[0].id, 'shift_active');
+
+    await store.remove('shift_active');
+    all = await store.loadAll();
+    assert.equal(all.length, 0);
+    assert.deepEqual(store.deletes, ['shift_active']);
+  });
+
+  it('刪除後本地陣列與雲端都不再包含該班次', async () => {
+    const openShift = shift({ id: 'shift_void_me', clockOut: null, synced: true });
+    const doneShift = shift({
+      id: 'shift_keep',
+      date: '2026-11-29',
+      clockIn: { time: '08:00:00', timestamp: 10 },
+      clockOut: { time: '17:00:00', timestamp: 20, workDescription: '保留', restMinutes: 0, unfinishedTasks: '' },
+      synced: true,
+    });
+    const store = new MemoryCloudStore({ initial: [openShift, doneShift] });
+
+    let local = [openShift, doneShift];
+    local = deleteRecordById(local, 'shift_void_me');
+    await store.remove('shift_void_me');
+
+    const merged = mergeCloudAndLocal(await store.loadAll(), local);
+    assert.deepEqual(merged.map((r) => r.id).sort(), ['shift_keep']);
+  });
+
+  it('匯入前預覽後才寫入，確認前雲端不變', async () => {
+    const store = new MemoryCloudStore({ initial: [] });
+    const sheet = [
+      shift({
+        date: '2026-11-01',
+        clockIn: { time: '09:00:00', timestamp: 1 },
+        clockOut: { time: '18:00:00', timestamp: 2, workDescription: '舊表', restMinutes: 60, unfinishedTasks: '' },
+      }),
+    ];
+    const localUnsynced = [
+      shift({ id: 'shift_local_new', date: '2026-11-02', clockIn: { time: '10:00:00', timestamp: 3 }, synced: false }),
+    ];
+
+    const preview = previewSheetImport(sheet, localUnsynced, await store.loadAll());
+    assert.equal(preview.totalCount, 2);
+    assert.equal((await store.loadAll()).length, 0, '確認前不應寫入');
+
+    // 模擬使用者確認後才 importMany
+    const saved = await store.importMany(preview.merged);
+    assert.equal(saved.length, 2);
+    const cloud = await store.loadAll();
+    assert.equal(cloud.length, 2);
+    const ids = cloud.map((r) => r.id).sort();
+    assert.ok(ids.includes('shift_local_new'));
+    assert.ok(ids.includes('shift_2026-11-01_090000'));
+  });
+
+  it('pullAndMerge 在已登入時合併雲端與本地未同步紀錄', async () => {
+    const store = new MemoryCloudStore({
+      initial: [shift({ id: 'shift_cloud', date: '2026-11-03', clockIn: { time: '09:00:00', timestamp: 1 } })],
+    });
+    const local = [
+      shift({ id: 'shift_offline', date: '2026-11-04', clockIn: { time: '11:00:00', timestamp: 5 }, synced: false }),
+    ];
+    const merged = await pullAndMerge(local, store);
+    assert.equal(merged.length, 2);
+  });
+
+  it('未登入時拒絕寫入與刪除', async () => {
+    const store = new MemoryCloudStore({ signedIn: false });
+    await assert.rejects(() => store.upsert(shift({ id: 'shift_x' })), /請先登入/);
+    await assert.rejects(() => store.remove('shift_x'), /請先登入/);
+  });
+});

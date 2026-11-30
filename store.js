@@ -261,6 +261,25 @@ export class MemoryCloudStore {
 }
 
 /**
+ * 將 Firestore 查詢快照轉成班次。伺服器已確認（hasPendingWrites === false，
+ * 或 getDocsFromServer）者標為已同步。
+ * @param {{ docs?: Array<any>, metadata?: { hasPendingWrites?: boolean } }} snap
+ * @param {{ fromServer?: boolean }} [opts]
+ * @returns {Array<object>}
+ */
+export function shiftsFromQuerySnapshot(snap, opts = {}) {
+  const docs = snap && Array.isArray(snap.docs) ? snap.docs : [];
+  return docs.map((docSnap) => {
+    const pending = opts.fromServer
+      ? false
+      : !!(docSnap && docSnap.metadata && docSnap.metadata.hasPendingWrites);
+    const data = typeof docSnap.data === 'function' ? docSnap.data() : (docSnap.data || {});
+    const id = docSnap.id;
+    return normalizeShift({ id, ...data }, { fromCloud: !pending });
+  });
+}
+
+/**
  * Firestore 雲端儲存層（含 persistentLocalCache 與 Google 登入）。
  */
 export class FirestoreStore {
@@ -364,7 +383,7 @@ export class FirestoreStore {
 
   _notifyData() {
     for (const cb of this._dataSubscribers) {
-      cb(this._shifts.map((r) => normalizeShift(r, { fromCloud: true })));
+      cb(this._shifts.map((r) => normalizeShift(r, { fromCloud: !!r.synced })));
     }
   }
 
@@ -378,7 +397,7 @@ export class FirestoreStore {
     const waiters = this._snapWaiters.splice(0);
     waiters.forEach(({ resolve, reject }) => {
       if (error) reject(error);
-      else resolve(this._shifts.map((r) => normalizeShift(r, { fromCloud: true })));
+      else resolve(this._shifts.map((r) => normalizeShift(r, { fromCloud: !!r.synced })));
     });
   }
 
@@ -390,9 +409,7 @@ export class FirestoreStore {
     this._unsubShifts = onSnapshot(
       this._shiftsCollection(uid),
       (snap) => {
-        this._shifts = snap.docs.map((docSnap) =>
-          normalizeShift({ id: docSnap.id, ...docSnap.data() }, { fromCloud: true })
-        );
+        this._shifts = shiftsFromQuerySnapshot(snap);
         this._hasSnap = true;
         this._notifyData();
         this._resolveSnapWaiters();
@@ -476,7 +493,7 @@ export class FirestoreStore {
     this._requireUid();
     this._throwIfBlocked();
     if (this._hasSnap) {
-      return this._shifts.map((r) => normalizeShift(r, { fromCloud: true }));
+      return this._shifts.map((r) => normalizeShift(r, { fromCloud: !!r.synced }));
     }
     const pending = new Promise((resolve, reject) => {
       this._snapWaiters.push({ resolve, reject });
@@ -526,28 +543,25 @@ export class FirestoreStore {
     this._throwIfBlocked();
     const { getDocsFromServer, getDocsFromCache, getDocs } = this._firestoreMod;
     const col = this._shiftsCollection(uid);
-    const mapSnap = (snap) =>
-      snap.docs.map((docSnap) => normalizeShift({ id: docSnap.id, ...docSnap.data() }, { fromCloud: true }));
-
     try {
       const getter = typeof getDocsFromServer === 'function' ? getDocsFromServer : getDocs;
       const snap = await withTimeout(getter(col), timeoutMs, '同步逾時（15 秒內沒有收到雲端回應）');
-      this._shifts = mapSnap(snap);
+      this._shifts = shiftsFromQuerySnapshot(snap, { fromServer: true });
       this._hasSnap = true;
-      return this._shifts.map((r) => normalizeShift(r, { fromCloud: true }));
+      return this._shifts.map((r) => normalizeShift(r, { fromCloud: !!r.synced }));
     } catch (err) {
       try {
         if (typeof getDocsFromCache === 'function') {
           const cached = await getDocsFromCache(col);
-          this._shifts = mapSnap(cached);
+          this._shifts = shiftsFromQuerySnapshot(cached);
           this._hasSnap = true;
-          return this._shifts.map((r) => normalizeShift(r, { fromCloud: true }));
+          return this._shifts.map((r) => normalizeShift(r, { fromCloud: !!r.synced }));
         }
       } catch {
         // 快取也沒有時，若已有 snapshot 資料則沿用
       }
       if (this._hasSnap || this._shifts.length) {
-        return this._shifts.map((r) => normalizeShift(r, { fromCloud: true }));
+        return this._shifts.map((r) => normalizeShift(r, { fromCloud: !!r.synced }));
       }
       throw err;
     }

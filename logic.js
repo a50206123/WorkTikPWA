@@ -33,6 +33,47 @@ export function recordMergeKey(rec) {
   return `${date}_${time}`;
 }
 
+function punchContentKey(punch) {
+  if (!punch || typeof punch !== 'object') return 'null';
+  const time = punch.time || '';
+  const ts = Number(punch.timestamp) || 0;
+  const rest = punch.restMinutes == null ? '' : String(Number(punch.restMinutes) || 0);
+  const desc = punch.workDescription == null ? '' : String(punch.workDescription);
+  const unfinished = punch.unfinishedTasks == null ? '' : String(punch.unfinishedTasks);
+  let coords = '';
+  if (punch.coords && typeof punch.coords === 'object') {
+    const lat = Number(punch.coords.latitude);
+    const lng = Number(punch.coords.longitude);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      coords = `${lat.toFixed(6)},${lng.toFixed(6)}`;
+    }
+  }
+  return [time, ts, rest, desc, unfinished, coords].join('|');
+}
+
+/**
+ * 比對兩筆班次的內容是否相同（忽略 synced 與更新時間）。
+ * @param {object} a
+ * @param {object} b
+ * @returns {boolean}
+ */
+export function isSameShiftContent(a, b) {
+  if (!a || !b) return false;
+  return (a.date || '') === (b.date || '')
+    && punchContentKey(a.clockIn) === punchContentKey(b.clockIn)
+    && punchContentKey(a.clockOut) === punchContentKey(b.clockOut);
+}
+
+/**
+ * 批次上傳的逾時：筆數多時加長，避免 166 筆被 15 秒截斷。
+ * @param {number} count
+ * @returns {number}
+ */
+export function uploadTimeoutMs(count) {
+  const n = Number(count) || 0;
+  return Math.max(CLOUD_SYNC_TIMEOUT_MS, 15000 + Math.max(0, n) * 250);
+}
+
 /**
  * 判斷是否為可作為 Firestore 文件 ID 的穩定班次編號。
  * @param {unknown} id
@@ -133,7 +174,8 @@ export function preferCompleteShift(a, b) {
 
 /**
  * 合併雲端與本地班次。
- * 雲端先入；僅存在於本地者保留並標為未同步；本地未同步者覆寫同一鍵。
+ * 雲端先入並視為已同步；僅存在於本地者保留並標為未同步。
+ * 本地未同步但內容已與雲端相同者，維持已同步（綠色）；內容不同才覆寫並待上傳。
  * @param {Array<object>} cloudRecords
  * @param {Array<object>} localRecords
  * @returns {Array<object>}
@@ -154,15 +196,20 @@ export function mergeCloudAndLocal(cloudRecords, localRecords) {
     if (!map.has(key)) {
       n.synced = false;
       map.set(key, n);
-    } else if (!r.synced) {
-      n.synced = false;
-      const existing = map.get(key);
-      if (isStableShiftId(existing.id)) n.id = existing.id;
-      map.set(key, n);
     } else {
       const existing = map.get(key);
       if (!isStableShiftId(existing.id) && isStableShiftId(n.id)) {
         existing.id = n.id;
+      }
+      // 本地未同步但內容已與雲端相同（含已匯入的舊資料）→ 視為已同步
+      if (!r.synced && isSameShiftContent(existing, n)) {
+        existing.synced = true;
+        return;
+      }
+      if (!r.synced) {
+        n.synced = false;
+        if (isStableShiftId(existing.id)) n.id = existing.id;
+        map.set(key, n);
       }
     }
   });
@@ -198,9 +245,14 @@ export function mergeForSheetImport(sheetRecords, localRecords, cloudRecords = [
       map.set(key, n);
     } else {
       const chosen = preferCompleteShift(existing, n);
-      if (!existing.synced || !chosen.synced) chosen.synced = false;
-      // 若試算表補上了雲端缺少的下班資料，需再寫回雲端
-      if (chosen !== existing) chosen.synced = false;
+      if (isSameShiftContent(existing, chosen) || isSameShiftContent(existing, n)) {
+        chosen.synced = true;
+        if (isStableShiftId(existing.id)) chosen.id = existing.id;
+      } else {
+        // 試算表補上了雲端缺少的內容，需再寫回雲端
+        chosen.synced = false;
+        if (isStableShiftId(existing.id)) chosen.id = existing.id;
+      }
       map.set(key, chosen);
     }
   });

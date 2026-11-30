@@ -5,7 +5,7 @@ import {
   mergeCloudAndLocal,
   previewSheetImport,
 } from '../logic.js';
-import { FirestoreStore, MemoryCloudStore, openDefaultFirestore, pullAndMerge, DEFAULT_FIRESTORE_DATABASE_ID } from '../store.js';
+import { FirestoreStore, MemoryCloudStore, openDefaultFirestore, pullAndMerge, DEFAULT_FIRESTORE_DATABASE_ID, shiftsFromQuerySnapshot } from '../store.js';
 import { withTimeout } from '../logic.js';
 
 function shift(partial) {
@@ -248,5 +248,39 @@ describe('FirestoreStore 權限錯誤', () => {
     assert.equal(saved.id, 'shift_2');
     assert.equal(setDocCalls.count, 1);
     assert.equal(store.isCloudBlocked(), false);
+  });
+});
+
+
+describe('shiftsFromQuerySnapshot', () => {
+  function docSnap(id, data, pending) {
+    return {
+      id,
+      data: () => data,
+      metadata: { hasPendingWrites: pending },
+    };
+  }
+
+  it('伺服器已確認的文件標成已同步，尚有未寫入則為未同步', () => {
+    const snap = {
+      docs: [
+        docSnap('shift_ok', { date: '2026-11-30', clockIn: { time: '09:00:00', timestamp: 1 }, clockOut: null }, false),
+        docSnap('shift_pending', { date: '2026-11-30', clockIn: { time: '10:00:00', timestamp: 2 }, clockOut: null }, true),
+      ],
+    };
+    const recs = shiftsFromQuerySnapshot(snap);
+    const byId = Object.fromEntries(recs.map((r) => [r.id, r]));
+    assert.equal(byId.shift_ok.synced, true);
+    assert.equal(byId.shift_pending.synced, false);
+  });
+
+  it('getDocsFromServer 成功時全部視為已同步', () => {
+    const snap = {
+      docs: [
+        docSnap('shift_ok', { date: '2026-11-30', clockIn: { time: '09:00:00', timestamp: 1 }, clockOut: null }, true),
+      ],
+    };
+    const recs = shiftsFromQuerySnapshot(snap, { fromServer: true });
+    assert.equal(recs[0].synced, true);
   });
 });

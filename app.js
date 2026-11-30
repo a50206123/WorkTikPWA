@@ -10,7 +10,9 @@ import {
   parseFirebaseConfig,
   previewSheetImport,
   mergeCloudAndLocal,
+  recordMergeKey,
   sanitizeRecords,
+  uploadTimeoutMs,
   withTimeout,
 } from './logic.js';
 import {
@@ -31,6 +33,7 @@ let cloudStore = null;
 let cloudInitPromise = null;
 let applyingCloudSnapshot = false;
 let unsubCloudData = null;
+let syncingCloud = false;
 
 let currentCoords = null;
 let isLocating = false;
@@ -460,7 +463,9 @@ async function persistShift(rec) {
     const saved = await cloudStore.upsert(rec);
     rec.id = saved.id;
     rec.synced = true;
+    applySyncedState(saved.id, rec);
     saveRecordsLocal();
+    updateAppState();
     return true;
   } catch (err) {
     console.error('寫入 Firestore 失敗：', err?.code || '', err);
@@ -474,6 +479,36 @@ async function persistShift(rec) {
 async function persistAllUnsynced() {
   const unsynced = records.filter((r) => !r.synced);
   if (!isCloudReady() || unsynced.length === 0) return 0;
+  if (cloudStore && typeof cloudStore.isCloudBlocked === 'function' && cloudStore.isCloudBlocked()) {
+    const blocked = typeof cloudStore.getLastCloudError === 'function' ? cloudStore.getLastCloudError() : null;
+    if (blocked) showCloudError(blocked);
+    return 0;
+  }
+
+  if (unsynced.length > 1 && typeof cloudStore.importMany === 'function') {
+    try {
+      const saved = await withTimeout(
+        cloudStore.importMany(unsynced),
+        uploadTimeoutMs(unsynced.length),
+        '上傳本地紀錄逾時，請檢查網路後再試'
+      );
+      const byId = new Map((saved || []).map((s) => [s.id, s]));
+      unsynced.forEach((rec) => {
+        const match = byId.get(rec.id);
+        rec.synced = true;
+        if (match) rec.id = match.id;
+        applySyncedState(rec.id, rec);
+      });
+      saveRecordsLocal();
+      updateAppState();
+      return (saved || []).length;
+    } catch (err) {
+      console.error('批次上傳失敗：', err?.code || '', err);
+      showCloudError(err);
+      return 0;
+    }
+  }
+
   let uploaded = 0;
   for (const rec of unsynced) {
     if (cloudStore && typeof cloudStore.isCloudBlocked === 'function' && cloudStore.isCloudBlocked()) {
@@ -529,9 +564,18 @@ function refreshAuthUi() {
 }
 
 function handleCloudSnapshot(cloudRecords) {
-  if (applyingCloudSnapshot) return;
+  if (applyingCloudSnapshot || syncingCloud) return;
   const merged = mergeCloudAndLocal(cloudRecords, records);
   applyMergedRecords(merged);
+}
+
+function applySyncedState(id, recHint) {
+  const savedId = id || recHint?.id;
+  const key = recHint ? recordMergeKey(recHint) : '';
+  const current = records.find((r) => (savedId && r.id === savedId) || (key && recordMergeKey(r) === key));
+  if (!current) return;
+  current.synced = true;
+  if (savedId) current.id = savedId;
 }
 
 async function initCloudStore() {
@@ -607,6 +651,7 @@ async function syncWithCloud() {
 
   syncBanner.classList.remove('hidden');
   document.getElementById('sync-banner-text').textContent = '正在與 Firestore 同步打卡紀錄...';
+  syncingCloud = true;
   try {
     if (typeof cloudStore.clearCloudBlock === 'function') {
       cloudStore.clearCloudBlock();
@@ -620,7 +665,7 @@ async function syncWithCloud() {
       : cloudStore.loadAll(CLOUD_SYNC_TIMEOUT_MS);
     const cloud = await pull;
     applyMergedRecords(mergeCloudAndLocal(cloud, records));
-    const uploaded = await withTimeout(persistAllUnsynced(), CLOUD_SYNC_TIMEOUT_MS, '上傳本地紀錄逾時，請檢查網路後再試');
+    const uploaded = await persistAllUnsynced();
     try {
       const refreshed = await cloudStore.loadAll(CLOUD_SYNC_TIMEOUT_MS);
       applyMergedRecords(mergeCloudAndLocal(refreshed, records));
@@ -633,6 +678,7 @@ async function syncWithCloud() {
     console.error('同步失敗：', err);
     showCloudError(err);
   } finally {
+    syncingCloud = false;
     syncBanner.classList.add('hidden');
   }
 }

@@ -16,6 +16,8 @@ import {
   describeCloudError,
   withTimeout,
   toFirestoreShift,
+  isSameShiftContent,
+  uploadTimeoutMs,
   getCloudErrorCode,
   isPermissionDeniedError,
   isStickyCloudError,
@@ -98,6 +100,22 @@ describe('mergeCloudAndLocal', () => {
     assert.equal(merged[0].id, 'shift_keep');
     assert.equal(merged[0].synced, false);
   });
+
+  it('雲端已有相同內容時，即使本地旗標是未同步也標成已同步', () => {
+    const payload = {
+      id: 'shift_2026-11-30_090000',
+      date: '2026-11-30',
+      clockIn: { time: '09:00:00', timestamp: 1, coords: { latitude: 25.0, longitude: 121.5 } },
+      clockOut: { time: '18:00:00', timestamp: 2, workDescription: '舊表', restMinutes: 60, unfinishedTasks: '' },
+    };
+    const cloud = [shift({ ...payload, synced: true })];
+    const local = [shift({ ...payload, id: 'shift_local_old', synced: false })];
+    const merged = mergeCloudAndLocal(cloud, local);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].id, 'shift_2026-11-30_090000');
+    assert.equal(merged[0].synced, true);
+    assert.equal(isSameShiftContent(cloud[0], local[0]), true);
+  });
 });
 
 describe('sheet import preview and merge', () => {
@@ -156,6 +174,21 @@ describe('sheet import preview and merge', () => {
     assert.equal(merged.length, 1);
     assert.equal(merged[0].clockOut.workDescription, '本地尚未同步');
     assert.equal(merged[0].id, 'shift_edit');
+  });
+
+  it('試算表舊資料若已存在雲端且內容相同，視為已同步', () => {
+    const rec = shift({
+      id: 'shift_2026-11-01_090000',
+      date: '2026-11-01',
+      clockIn: { time: '09:00:00', timestamp: 10 },
+      clockOut: { time: '18:00:00', timestamp: 11, workDescription: '表', restMinutes: 60, unfinishedTasks: '' },
+      synced: true,
+    });
+    const sheet = [shift({ ...rec, id: undefined, synced: false })];
+    const merged = mergeForSheetImport(sheet, [], [rec]);
+    assert.equal(merged.length, 1);
+    assert.equal(merged[0].id, 'shift_2026-11-01_090000');
+    assert.equal(merged[0].synced, true);
   });
 });
 
@@ -220,6 +253,11 @@ describe('withTimeout', () => {
         return true;
       }
     );
+  });
+
+  it('批次上傳逾時會隨筆數加長', () => {
+    assert.ok(uploadTimeoutMs(166) > 15000);
+    assert.equal(uploadTimeoutMs(1), 15250);
   });
 });
 

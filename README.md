@@ -27,7 +27,7 @@ WorkTik 是一款基於 Progressive Web App (PWA) 的手機優先上下班打卡
 - `logic.js` — 純邏輯（穩定 id、合併、匯入預覽、解析 firebaseConfig），供測試使用
 - `store.js` — 本地快取與 Firestore 資料層（含測試用 MemoryCloudStore）
 - `firestore.rules` — 僅允許本人讀寫自己的班次
-- `manifest.json` / `sw.js` — PWA 設定與靜態快取（目前快取名 `worktik-pwa-cache-v1.1.5`）
+- `manifest.json` / `sw.js` — PWA 設定與靜態快取（目前快取名 `worktik-pwa-cache-v1.1.6`）
 - `icons/` — PWA 圖示
 - `tests/` — `node --test` 單元測試
 
@@ -122,7 +122,7 @@ npm test
 
 瀏覽器開啟 `http://localhost:8080`。本機測試 Firebase 時，授權網域需包含 `localhost`。
 
-每次修改前端檔案，請把 `sw.js` 的 `CACHE_NAME`（目前為 `worktik-pwa-cache-v1.1.5`）版本號加一，並同步更新首頁版本號，否則手機上的 PWA 可能一直讀到舊快取。新增的前端 JS 也要加入 `ASSETS` 清單。
+每次修改前端檔案，請把 `sw.js` 的 `CACHE_NAME`（目前為 `worktik-pwa-cache-v1.1.6`）、首頁版本號與 `package.json` 的 `version` 一起加一，並將新增的前端 JS 加入 `ASSETS` 清單。已安裝的 App 在開啟、回到前景或按「檢查更新」時會偵測新版，出現「有新版，點此更新」後點一下即可套用，不必反覆重開。
 
 ---
 
@@ -135,6 +135,7 @@ npm test
 
 ## 版本紀錄
 
+- v1.1.6（快取 `worktik-pwa-cache-v1.1.6`）：偵測到新版時顯示「有新版，點此更新」，點一下即可套用；可手動檢查更新或強制重新載入（不清本機資料）。
 - v1.1.5（快取 `worktik-pwa-cache-v1.1.5`）：上班／下班打卡後立即寫入 Firestore；離線或失敗先存本機，恢復連線或下次開啟時自動補傳。
 - v1.1.4（快取 `worktik-pwa-cache-v1.1.4`）：同步成功或雲端已有相同班次時，歷史清單狀態圓點改為綠色已同步；批次上傳不再被 15 秒截斷。
 - v1.1.3（快取 `worktik-pwa-cache-v1.1.3`）：同一則雲端錯誤只顯示一則可關閉的提示；permission-denied 時停止 onSnapshot／寫入重試，避免洗版。Firestore 固定連到預設資料庫 (default)。

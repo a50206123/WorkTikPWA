@@ -44,7 +44,10 @@
         </svg>
         <div class="title-container">
           <h1>WorkTik</h1>
-          <span class="app-version">v1.1.5</span>
+          <div class="version-row">
+            <span class="app-version" id="app-version">v1.1.6</span>
+            <button type="button" id="btn-check-update" class="version-check-btn">檢查更新</button>
+          </div>
         </div>
       </div>
       <div class="status-badges">
@@ -196,6 +199,15 @@
         <div class="section-title">
           <h2>系統設定</h2>
           <span class="subtitle">設定 Firebase 雲端同步</span>
+        </div>
+
+        <div class="card settings-card">
+          <h3>應用程式更新</h3>
+          <p class="input-help">目前版本 v1.1.6。開啟 App、回到前景時會自動檢查；若有新版會出現「有新版，點此更新」。強制重新載入只清除離線快取，不會刪除 Firebase 設定與本機打卡資料。</p>
+          <div class="settings-btn-row">
+            <button type="button" id="btn-check-update-settings" class="btn btn-secondary">檢查更新</button>
+            <button type="button" id="btn-force-reload" class="btn btn-secondary">強制重新載入</button>
+          </div>
         </div>
 
         <div class="card settings-card">
@@ -428,6 +440,8 @@
         </div>
       </div>
     </div>
+
+    <button type="button" id="update-banner" class="update-banner" hidden>有新版，點此更新</button>
 
     <!-- Custom Toast Notification -->
     <div id="toast-container" class="toast-container"></div>

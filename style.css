@@ -1351,3 +1351,48 @@ body {
   font-size: 12px;
   line-height: 1.5;
 }
+
+/* ===== PWA 更新橫幅與版號列 ===== */
+.version-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 1px;
+}
+.version-check-btn {
+  border: 0;
+  background: transparent;
+  color: var(--primary);
+  font-size: 10px;
+  font-weight: 600;
+  padding: 0;
+  letter-spacing: 0.02em;
+}
+.version-check-btn:hover,
+.version-check-btn:focus {
+  text-decoration: underline;
+}
+.update-banner {
+  position: absolute;
+  left: 50%;
+  top: calc(10px + env(safe-area-inset-top));
+  transform: translateX(-50%);
+  z-index: 1100;
+  border: 0;
+  border-radius: 999px;
+  padding: 10px 16px;
+  background: var(--primary);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow: 0 8px 24px var(--primary-glow);
+  max-width: calc(100% - 24px);
+  white-space: nowrap;
+}
+.update-banner:hover,
+.update-banner:focus {
+  background: var(--primary-hover);
+}
+.update-banner[hidden] {
+  display: none !important;
+}

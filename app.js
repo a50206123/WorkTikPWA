@@ -28,6 +28,8 @@ import {
   setWebhookUrl,
 } from './store.js';
 
+const APP_VERSION = '1.1.6';
+
 // Initialize State from LocalStorage
 let records = loadLocalRecords();
 let webhookUrl = getWebhookUrl();
@@ -1564,15 +1566,142 @@ formBackfillIn.addEventListener('submit', (e) => {
   updateAppState();
 });
 
-// --- Register Service Worker ---
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js')
-      .then(reg => {
-        console.log('ServiceWorker registered successfully with scope: ', reg.scope);
-      })
-      .catch(err => {
-        console.warn('ServiceWorker registration failed: ', err);
-      });
+/* ===== PWA 一鍵更新 ===== */
+const UPDATE_CHECK_INTERVAL_MS = 5 * 60 * 1000;
+
+function showUpdateBanner() {
+  const banner = document.getElementById('update-banner');
+  if (banner) banner.hidden = false;
+}
+
+async function waitForInstalled(reg) {
+  const worker = reg.installing;
+  if (!worker) return;
+  if (worker.state === 'installed' || worker.state === 'redundant') return;
+  await new Promise((resolve) => {
+    worker.addEventListener('statechange', () => {
+      if (worker.state === 'installed' || worker.state === 'redundant') resolve();
+    });
   });
 }
+
+function watchForWaitingWorker(reg) {
+  const notifyIfWaiting = () => {
+    if (reg.waiting && navigator.serviceWorker.controller) {
+      showUpdateBanner();
+    }
+  };
+  notifyIfWaiting();
+  const track = (worker) => {
+    if (!worker) return;
+    worker.addEventListener('statechange', () => {
+      if (worker.state === 'installed') notifyIfWaiting();
+    });
+  };
+  if (reg.installing) track(reg.installing);
+  if (reg.waiting) track(reg.waiting);
+  reg.addEventListener('updatefound', () => track(reg.installing));
+}
+
+async function applyWaitingUpdate(reg) {
+  if (!reg?.waiting) return false;
+  reg.waiting.postMessage('SKIP_WAITING');
+  return true;
+}
+
+async function checkForAppUpdate({ manual = false } = {}) {
+  if (!('serviceWorker' in navigator)) {
+    if (manual) showToast('此瀏覽器不支援離線更新檢查', 'error');
+    return;
+  }
+  const reg = await navigator.serviceWorker.getRegistration();
+  if (!reg) {
+    if (manual) showToast(`已是最新版 v${APP_VERSION}`, 'success');
+    return;
+  }
+  try {
+    await reg.update();
+    await waitForInstalled(reg);
+  } catch {
+    if (manual) showToast('檢查更新失敗，請稍後再試', 'error');
+    return;
+  }
+  if (reg.waiting && navigator.serviceWorker.controller) {
+    showUpdateBanner();
+    return;
+  }
+  if (manual) showToast(`已是最新版 v${APP_VERSION}`, 'success');
+}
+
+async function forceReloadApp() {
+  const ok = window.confirm('將清除離線快取並重新載入以取得最新版。本機的 Firebase 設定與打卡資料不會刪除。確定嗎？');
+  if (!ok) return;
+  try {
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map((r) => r.unregister()));
+    }
+    if (window.caches) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map((k) => caches.delete(k)));
+    }
+  } finally {
+    location.reload();
+  }
+}
+
+function initServiceWorkerUpdates() {
+  if (!('serviceWorker' in navigator)) return;
+
+  let reloading = false;
+  let readyController = Boolean(navigator.serviceWorker.controller);
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!readyController) {
+      readyController = true;
+      return;
+    }
+    if (reloading) return;
+    reloading = true;
+    location.reload();
+  });
+
+  const start = () => {
+    navigator.serviceWorker
+      .register('./sw.js', { updateViaCache: 'none' })
+      .then((reg) => {
+        console.log('ServiceWorker registered successfully with scope: ', reg.scope);
+        watchForWaitingWorker(reg);
+        if (reg.waiting && !navigator.serviceWorker.controller) {
+          reg.waiting.postMessage('SKIP_WAITING');
+        }
+        const requestUpdate = () => {
+          if (document.visibilityState === 'visible') reg.update();
+        };
+        document.addEventListener('visibilitychange', requestUpdate);
+        setInterval(requestUpdate, UPDATE_CHECK_INTERVAL_MS);
+        reg.update();
+      })
+      .catch((err) => {
+        console.warn('ServiceWorker registration failed: ', err);
+      });
+  };
+
+  if (document.readyState === 'complete') start();
+  else window.addEventListener('load', start);
+
+  document.getElementById('btn-check-update')?.addEventListener('click', () => {
+    checkForAppUpdate({ manual: true });
+  });
+  document.getElementById('btn-check-update-settings')?.addEventListener('click', () => {
+    checkForAppUpdate({ manual: true });
+  });
+  document.getElementById('btn-force-reload')?.addEventListener('click', () => {
+    forceReloadApp();
+  });
+  document.getElementById('update-banner')?.addEventListener('click', async () => {
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!(await applyWaitingUpdate(reg))) location.reload();
+  });
+}
+
+initServiceWorkerUpdates();

@@ -5,6 +5,7 @@
  */
 
 import {
+  AUTH_READY_TIMEOUT_MS,
   CLOUD_SYNC_TIMEOUT_MS,
   assignStableIds,
   isStickyCloudError,
@@ -195,6 +196,10 @@ export class MemoryCloudStore {
     return !!(this.user && this.user.uid);
   }
 
+  async waitForAuthReady(timeoutMs = AUTH_READY_TIMEOUT_MS) {
+    return this.user;
+  }
+
   onAuth(cb) {
     this._authSubscribers.add(cb);
     cb(this.user);
@@ -362,6 +367,29 @@ export class FirestoreStore {
 
   isSignedIn() {
     return !!(this.user && this.user.uid);
+  }
+
+  /**
+   * 等待 Auth 還原完成。已登入立即回傳；逾時仍未登入則回傳目前狀態（可能為 null）。
+   * @param {number} [timeoutMs]
+   * @returns {Promise<object | null>}
+   */
+  async waitForAuthReady(timeoutMs = AUTH_READY_TIMEOUT_MS) {
+    if (this.isSignedIn()) return this.user;
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        unsub();
+        resolve(value);
+      };
+      const timer = setTimeout(() => finish(this.user || null), timeoutMs);
+      const unsub = this.onAuth((user) => {
+        if (user && user.uid) finish(user);
+      });
+    });
   }
 
   _requireUid() {

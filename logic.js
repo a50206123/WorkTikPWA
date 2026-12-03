@@ -74,6 +74,23 @@ export function uploadTimeoutMs(count) {
   return Math.max(CLOUD_SYNC_TIMEOUT_MS, 15000 + Math.max(0, n) * 250);
 }
 
+/** 打卡後等待 Google 登入狀態就緒的最長時間（毫秒）。 */
+export const AUTH_READY_TIMEOUT_MS = 5000;
+
+/**
+ * 是否應自動把未同步班次寫入雲端。
+ * 未登入、離線、沒有 Firebase 設定、或權限已被拒時都不自動上傳。
+ * @param {{ hasConfig?: boolean, signedIn?: boolean, online?: boolean, cloudBlocked?: boolean }} [opts]
+ * @returns {boolean}
+ */
+export function shouldFlushUnsynced(opts = {}) {
+  if (opts.online === false) return false;
+  if (!opts.hasConfig) return false;
+  if (!opts.signedIn) return false;
+  if (opts.cloudBlocked) return false;
+  return true;
+}
+
 /**
  * 判斷是否為可作為 Firestore 文件 ID 的穩定班次編號。
  * @param {unknown} id

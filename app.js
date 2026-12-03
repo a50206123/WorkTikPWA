@@ -1,4 +1,5 @@
 import {
+  AUTH_READY_TIMEOUT_MS,
   CLOUD_SYNC_TIMEOUT_MS,
   assignStableIds,
   deleteRecordById,
@@ -12,6 +13,7 @@ import {
   mergeCloudAndLocal,
   recordMergeKey,
   sanitizeRecords,
+  shouldFlushUnsynced,
   uploadTimeoutMs,
   withTimeout,
 } from './logic.js';
@@ -34,6 +36,7 @@ let cloudInitPromise = null;
 let applyingCloudSnapshot = false;
 let unsubCloudData = null;
 let syncingCloud = false;
+let flushUnsyncedPromise = null;
 
 let currentCoords = null;
 let isLocating = false;
@@ -446,19 +449,77 @@ function saveRecordsLocal() {
   saveLocalRecords(records);
 }
 
-async function persistShift(rec) {
+function isOffline() {
+  return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
+
+function isCloudBlocked() {
+  return !!(cloudStore && typeof cloudStore.isCloudBlocked === 'function' && cloudStore.isCloudBlocked());
+}
+
+function flushGate(signedIn = isCloudReady()) {
+  return shouldFlushUnsynced({
+    hasConfig: !!getSavedFirebaseConfig(),
+    signedIn,
+    online: !isOffline(),
+    cloudBlocked: isCloudBlocked(),
+  });
+}
+
+/**
+ * 若已有 Firebase 設定，等初始化與登入狀態就緒。
+ * 未登入、離線或沒有設定時回傳 false，不報錯。
+ * @returns {Promise<boolean>}
+ */
+async function ensureCloudReadyForUpload() {
+  if (isOffline() || !getSavedFirebaseConfig()) return false;
+  try {
+    await initCloudStore();
+  } catch (err) {
+    console.error('初始化雲端失敗：', err);
+    return false;
+  }
+  if (!cloudStore) return false;
+  if (typeof cloudStore.waitForAuthReady === 'function' && !cloudStore.isSignedIn()) {
+    try {
+      await cloudStore.waitForAuthReady(AUTH_READY_TIMEOUT_MS);
+    } catch (err) {
+      console.warn('等待登入狀態時發生問題：', err);
+    }
+  }
+  return isCloudReady();
+}
+
+async function persistShift(rec, opts = {}) {
   if (!rec) return false;
   rec.id = rec.id || ('shift_' + Date.now());
   rec.synced = false;
   saveRecordsLocal();
-  if (!isCloudReady()) return false;
-  if (cloudStore && typeof cloudStore.isCloudBlocked === 'function' && cloudStore.isCloudBlocked()) {
-    const blocked = typeof cloudStore.getLastCloudError === 'function' ? cloudStore.getLastCloudError() : null;
-    if (blocked) showCloudError(blocked);
-    rec.synced = false;
-    saveRecordsLocal();
+
+  if (isOffline()) {
+    updateAppState();
     return false;
   }
+
+  if (!isCloudReady()) {
+    const ready = await ensureCloudReadyForUpload();
+    if (!ready) {
+      rec.synced = false;
+      saveRecordsLocal();
+      updateAppState();
+      return false;
+    }
+  }
+
+  if (isCloudBlocked()) {
+    const blocked = typeof cloudStore.getLastCloudError === 'function' ? cloudStore.getLastCloudError() : null;
+    if (blocked && !opts.silentBlocked) showCloudError(blocked);
+    rec.synced = false;
+    saveRecordsLocal();
+    updateAppState();
+    return false;
+  }
+
   try {
     const saved = await cloudStore.upsert(rec);
     rec.id = saved.id;
@@ -471,9 +532,27 @@ async function persistShift(rec) {
     console.error('寫入 Firestore 失敗：', err?.code || '', err);
     rec.synced = false;
     saveRecordsLocal();
+    updateAppState();
     showCloudError(err);
     return false;
   }
+}
+
+/**
+ * 把尚未同步的本機班次補傳到雲端。未登入或離線時靜默略過；permission-denied 不重試。
+ * @returns {Promise<number>}
+ */
+async function flushUnsyncedToCloud() {
+  if (flushUnsyncedPromise) return flushUnsyncedPromise;
+  flushUnsyncedPromise = (async () => {
+    if (isOffline() || !getSavedFirebaseConfig()) return 0;
+    const ready = await ensureCloudReadyForUpload();
+    if (!flushGate(ready)) return 0;
+    return persistAllUnsynced();
+  })().finally(() => {
+    flushUnsyncedPromise = null;
+  });
+  return flushUnsyncedPromise;
 }
 
 async function persistAllUnsynced() {
@@ -605,6 +684,7 @@ async function initCloudStore() {
               ? await cloudStore.waitForFirstSnapshot(CLOUD_SYNC_TIMEOUT_MS)
               : await cloudStore.loadAll(CLOUD_SYNC_TIMEOUT_MS);
             applyMergedRecords(mergeCloudAndLocal(cloud, records));
+            await flushUnsyncedToCloud();
           } catch (err) {
             console.error('載入雲端打卡失敗：', err);
             showCloudError(err);
@@ -1295,6 +1375,7 @@ window.addEventListener('online', () => {
   netStatus.className = 'badge online';
   netStatus.querySelector('.label').textContent = '線上';
   showToast('網路連線已恢復', 'success');
+  flushUnsyncedToCloud();
 });
 
 window.addEventListener('offline', () => {

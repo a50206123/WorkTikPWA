@@ -18,6 +18,7 @@ import {
   toFirestoreShift,
   isSameShiftContent,
   uploadTimeoutMs,
+  shouldFlushUnsynced,
   getCloudErrorCode,
   isPermissionDeniedError,
   isStickyCloudError,
@@ -258,6 +259,16 @@ describe('withTimeout', () => {
   it('批次上傳逾時會隨筆數加長', () => {
     assert.ok(uploadTimeoutMs(166) > 15000);
     assert.equal(uploadTimeoutMs(1), 15250);
+  });
+});
+
+describe('shouldFlushUnsynced', () => {
+  it('已登入且在線時才自動補傳；未登入、離線或權限被拒則略過', () => {
+    assert.equal(shouldFlushUnsynced({ hasConfig: true, signedIn: true, online: true, cloudBlocked: false }), true);
+    assert.equal(shouldFlushUnsynced({ hasConfig: true, signedIn: false, online: true }), false);
+    assert.equal(shouldFlushUnsynced({ hasConfig: true, signedIn: true, online: false }), false);
+    assert.equal(shouldFlushUnsynced({ hasConfig: false, signedIn: true, online: true }), false);
+    assert.equal(shouldFlushUnsynced({ hasConfig: true, signedIn: true, online: true, cloudBlocked: true }), false);
   });
 });
 
